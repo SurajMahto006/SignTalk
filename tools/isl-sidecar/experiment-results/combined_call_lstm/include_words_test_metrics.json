@@ -1,0 +1,1869 @@
+{
+  "checkpoint": "tools/isl-sidecar/experiment-results/combined_call_lstm/include_words_best.pt",
+  "feature_cache": "tools/isl-sidecar/experiment-results/combined_call_lstm/features.pt",
+  "metrics_computed": true,
+  "model": "CallSignModel INCLUDE-only",
+  "epoch": 507,
+  "include_only": true,
+  "checkpoint_val_accuracy": {
+    "all": 0.8149509803921569,
+    "include": 0.8149509803921569,
+    "indian": 0.0
+  },
+  "classes": 262,
+  "samples": 816,
+  "correct": 665,
+  "top1_accuracy": 0.8149509803921569,
+  "macro_precision": 0.8112958924027629,
+  "macro_recall": 0.8122046528535075,
+  "macro_f1": 0.7916713057934431,
+  "inference_seconds_per_clip_mean": 0.0037240597355769215,
+  "inference_seconds_per_clip_median": 0.003740565625000025,
+  "wall_seconds": 3.0774360000000005,
+  "batch_size": 32,
+  "device": "cpu",
+  "zero_support_classes": [],
+  "support_min": 1,
+  "support_max": 7,
+  "cache_info": {
+    "cached_train": 3591,
+    "cached_test": 865,
+    "cached_labels": 298
+  },
+  "per_class": [
+    {
+      "support": 4,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "1.Dog"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "1.Religion"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "1.loud"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "10.Energy"
+    },
+    {
+      "support": 2,
+      "precision": 0.3333333333333333,
+      "recall": 0.5,
+      "f1": 0.4,
+      "label": "10.Mean"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "10.Plane"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "11.Car"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "11.War"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "11.rich"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "12.Peace"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "12.Truck"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "12.poor"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "13.Attack"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "13.Bicycle"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "13.thick"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "14.Bus"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "14.Election"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "14.thin"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "15.Boat"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "15.Newspaper"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "15.expensive"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "16.Gun"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "16.cheap"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "16.trainticket"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "17.Sport"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "17.Transportation"
+    },
+    {
+      "support": 1,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "f1": 0.5,
+      "label": "17.flat"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "18.City"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "18.Exercise"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "18.curved"
+    },
+    {
+      "support": 3,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "f1": 0.4,
+      "label": "19.Ball"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "19.House"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "19.male"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "2.Cat"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "2.Death"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "2.quiet"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "20.Price"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "20.StreetorRoad"
+    },
+    {
+      "support": 2,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "20.female"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "21.Sign"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "21.TrainStation"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "21.tight"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "22.Restaurant"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "22.Science"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "22.loose"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "23.Court"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "23.God"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "23.high"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "24.School"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "24.Table"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "24.low"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "25.Chair"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "25.Office"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "25.soft"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "26.Bed"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "26.University"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "26.hard"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "27.Dream"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "27.Park"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "27.deep"
+    },
+    {
+      "support": 3,
+      "precision": 0.4,
+      "recall": 0.6666666666666666,
+      "f1": 0.5,
+      "label": "28.StoreorShop"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "28.Window"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "28.shallow"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "29.Door"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "29.Library"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "29.clean"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "3.Fish"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "3.Medicine"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "3.happy"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "30.Bedroom"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "30.Hospital"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "30.dirty"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "31.Kitchen"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "31.Temple"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "31.strong"
+    },
+    {
+      "support": 3,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.7499999999999999,
+      "label": "32.Bathroom"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "32.Market"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "32.weak"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "33.India"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "33.Pencil"
+    },
+    {
+      "support": 1,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "f1": 0.5,
+      "label": "33.dead"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "34.Ground"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.3333333333333333,
+      "f1": 0.5,
+      "label": "34.Pen"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "34.alive"
+    },
+    {
+      "support": 4,
+      "precision": 0.5714285714285714,
+      "recall": 1.0,
+      "f1": 0.7272727272727273,
+      "label": "35.Bank"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.3333333333333333,
+      "f1": 0.5,
+      "label": "35.Photograph"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "35.heavy"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "36.Location"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "36.Soap"
+    },
+    {
+      "support": 2,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "f1": 0.8,
+      "label": "36.light"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "37.Book"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "f1": 0.8,
+      "label": "37.Hat"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "38.Dress"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "38.Page"
+    },
+    {
+      "support": 3,
+      "precision": 0.5,
+      "recall": 0.6666666666666666,
+      "f1": 0.5714285714285715,
+      "label": "39.Key"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "39.Suit"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "39.famous"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "4.Bird"
+    },
+    {
+      "support": 3,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.7499999999999999,
+      "label": "4.Money"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "4.sad"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.25,
+      "f1": 0.4,
+      "label": "40.I"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "40.Paint"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "40.Skirt"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "41.Letter"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "41.Shirt"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.75,
+      "f1": 0.6,
+      "label": "41.you"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "42.Paper"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "f1": 0.8,
+      "label": "42.T-Shirt"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "42.he"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "43.Lock"
+    },
+    {
+      "support": 4,
+      "precision": 0.5714285714285714,
+      "recall": 1.0,
+      "f1": 0.7272727272727273,
+      "label": "43.Pant"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "43.she"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "44.Shoes"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "44.Telephone"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "44.it"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "45.Bag"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "45.Pocket"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "45.we"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "46.Box"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "46.Clothing"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "46.you(plural)"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "47.Gift"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "47.Red"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "47.they"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "48.Card"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "48.Green"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "48.Hello"
+    },
+    {
+      "support": 4,
+      "precision": 0.5714285714285714,
+      "recall": 1.0,
+      "f1": 0.7272727272727273,
+      "label": "49.Blue"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "49.Howareyou"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.3333333333333333,
+      "f1": 0.5,
+      "label": "49.Ring"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "5.Beautiful"
+    },
+    {
+      "support": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "5.Bill"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "5.Cow"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "50.Alright"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "50.Tool"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "50.Yellow"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "51.Brown"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "51.Clock"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "f1": 0.8,
+      "label": "51.GoodMorning"
+    },
+    {
+      "support": 6,
+      "precision": 0.8571428571428571,
+      "recall": 1.0,
+      "f1": 0.923076923076923,
+      "label": "52.Goodafternoon"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "52.Lamp"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "52.Pink"
+    },
+    {
+      "support": 3,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "53.Fan"
+    },
+    {
+      "support": 7,
+      "precision": 1.0,
+      "recall": 0.7142857142857143,
+      "f1": 0.8333333333333333,
+      "label": "53.Goodevening"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "53.Orange"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "54.Black"
+    },
+    {
+      "support": 3,
+      "precision": 0.5,
+      "recall": 0.3333333333333333,
+      "f1": 0.4,
+      "label": "54.Cellphone"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "54.Goodnight"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "55.Computer"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "55.Thankyou"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "55.White"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "56.Grey"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "56.Laptop"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "56.Pleased"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.25,
+      "f1": 0.3333333333333333,
+      "label": "57.Colour"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "57.Screen"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "58.Camera"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "58.Son"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "59.Daughter"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.3333333333333333,
+      "f1": 0.5,
+      "label": "59.Television"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "6.Marriage"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "6.Mouse"
+    },
+    {
+      "support": 2,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "6.Ugly"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.75,
+      "f1": 0.6,
+      "label": "60.Mother"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "60.Radio"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "61.Father"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "61.Summer"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "62.Parent"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "62.Spring"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "63.Baby"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "63.Winter"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "64.Fall"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "64.Man"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "65.Season"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "65.Woman"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "66.Brother"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "66.Sunday"
+    },
+    {
+      "support": 1,
+      "precision": 0.25,
+      "recall": 1.0,
+      "f1": 0.4,
+      "label": "67.Monday"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "67.Sister"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "68.Family"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "68.Tuesday"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "69.Grandfather"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "69.Wednesday"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "7.Deaf"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "7.Horse"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "7.Team"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "70.Grandmother"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "70.Thursday"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "71.Friday"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "71.Husband"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "72.Saturday"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "72.Wife"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "73.King"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "73.Today"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "74.Queen"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "74.Tomorrow"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "75.President"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "75.Yesterday"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.25,
+      "f1": 0.3333333333333333,
+      "label": "76.Neighbour"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "76.Week"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "77.Boy"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "77.Month"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "78.Girl"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "78.Year"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "78.long"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "79.Child"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "79.Hour"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 1.0,
+      "f1": 0.8,
+      "label": "79.short"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "8.Animal"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "8.Blind"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "8.Race(ethnicity)"
+    },
+    {
+      "support": 4,
+      "precision": 0.6,
+      "recall": 0.75,
+      "f1": 0.6666666666666665,
+      "label": "80.Adult"
+    },
+    {
+      "support": 1,
+      "precision": 0.5,
+      "recall": 1.0,
+      "f1": 0.6666666666666666,
+      "label": "80.Minute"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "80.tall"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "81.Friend"
+    },
+    {
+      "support": 2,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "81.Second"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "81.wide"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "82.Morning"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "82.Player"
+    },
+    {
+      "support": 4,
+      "precision": 0.3333333333333333,
+      "recall": 0.25,
+      "f1": 0.28571428571428575,
+      "label": "82.narrow"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "83.Afternoon"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "83.Crowd"
+    },
+    {
+      "support": 4,
+      "precision": 0.5714285714285714,
+      "recall": 1.0,
+      "f1": 0.7272727272727273,
+      "label": "83.biglarge"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "84.Evening"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "84.Teacher"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "84.smalllittle"
+    },
+    {
+      "support": 1,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "label": "85.Night"
+    },
+    {
+      "support": 3,
+      "precision": 0.75,
+      "recall": 1.0,
+      "f1": 0.8571428571428571,
+      "label": "85.Student"
+    },
+    {
+      "support": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.5,
+      "f1": 0.5714285714285715,
+      "label": "85.slow"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "86.Lawyer"
+    },
+    {
+      "support": 1,
+      "precision": 0.3333333333333333,
+      "recall": 1.0,
+      "f1": 0.5,
+      "label": "86.Time"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "86.fast"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.3333333333333333,
+      "f1": 0.5,
+      "label": "87.Doctor"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "87.hot"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "88.Patient"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6666666666666666,
+      "label": "88.cold"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "89.Waiter"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "89.warm"
+    },
+    {
+      "support": 1,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "9.Nice"
+    },
+    {
+      "support": 3,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.7499999999999999,
+      "label": "9.Technology"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "9.Train"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "90.Secretary"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "90.cool"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "91.Priest"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 0.75,
+      "f1": 0.8571428571428571,
+      "label": "91.new"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "92.Police"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "92.old"
+    },
+    {
+      "support": 3,
+      "precision": 0.6,
+      "recall": 1.0,
+      "f1": 0.7499999999999999,
+      "label": "93.Soldier"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "93.young"
+    },
+    {
+      "support": 3,
+      "precision": 0.6666666666666666,
+      "recall": 0.6666666666666666,
+      "f1": 0.6666666666666666,
+      "label": "94.Artist"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "94.good"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "95.Author"
+    },
+    {
+      "support": 4,
+      "precision": 0.5,
+      "recall": 0.5,
+      "f1": 0.5,
+      "label": "95.bad"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "96.Manager"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "96.wet"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "97.Reporter"
+    },
+    {
+      "support": 4,
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "label": "97.dry"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 0.6666666666666666,
+      "f1": 0.8,
+      "label": "98.Actor"
+    },
+    {
+      "support": 4,
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.888888888888889,
+      "label": "98.sick"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "99.Job"
+    },
+    {
+      "support": 4,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "99.healthy"
+    },
+    {
+      "support": 3,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "label": "Ex.Monsoon"
+    }
+  ]
+}
