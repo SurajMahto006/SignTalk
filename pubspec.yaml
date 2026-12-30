@@ -43,6 +43,7 @@ dependencies:
   # getUserMedia camera preview on Flutter web without Android SDK setup.
   web: ^1.1.1
   # Peer-to-peer audio/video (Chrome + Android browser).
+  dart_webrtc: ^1.8.2
   flutter_webrtc: ^0.12.12
   web_socket_channel: ^3.0.2
   http: ^1.2.2

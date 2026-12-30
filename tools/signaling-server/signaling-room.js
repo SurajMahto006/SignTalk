@@ -50,11 +50,12 @@ function handleLeave(rooms, ws) {
     return { notifyPeers: false, peers: 0, room: null };
   }
   const roomId = ws.room;
-  const hadPeers = peersInRoom(rooms, roomId, ws).length > 0;
+  const remainingPeers = peersInRoom(rooms, roomId, ws);
+  if (remainingPeers.length === 1) remainingPeers[0].role = 'host';
   rooms.get(roomId).delete(ws);
   const remaining = rooms.get(roomId).size;
   if (remaining === 0) rooms.delete(roomId);
-  return { notifyPeers: hadPeers, peers: remaining, room: roomId };
+  return { notifyPeers: remainingPeers.length > 0, peers: remaining, room: roomId };
 }
 
 function parseMessage(raw) {

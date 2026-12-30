@@ -47,9 +47,13 @@ class IslCaptionMessage {
 class SpeechCaptionMessage {
   const SpeechCaptionMessage({
     required this.fromParticipantId,
+    this.local = false,
+    this.isFinal = true,
     required this.text,
   });
 
   final String? fromParticipantId;
+  final bool local;
+  final bool isFinal;
   final String text;
 }

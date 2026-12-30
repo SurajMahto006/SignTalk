@@ -6,8 +6,6 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
-import '../../services/speech/speech_recognition_service.dart';
-import '../../services/speech/speech_transcript_controller.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../services/webrtc/call_media_state.dart';
 import '../../services/webrtc/webrtc_call_config.dart';
@@ -36,12 +34,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   final _roomController = TextEditingController(text: 'signtalk-demo');
   late final TextEditingController _signalUrlController;
   final _assistController = TextEditingController();
-  final _captions = SpeechTranscriptController();
-  bool _captionsListening = false;
   bool _assistExpanded = false;
   bool _connecting = false;
-  SpeechRecognitionService? _speech;
-  final List<StreamSubscription<dynamic>> _captionSubs = [];
   final _gestures = createGestureRecognizerService();
   Timer? _gesturePollTimer;
   Timer? _remoteGesturePollTimer;
@@ -80,7 +74,6 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       if (mounted && !_closing) setState(() {});
       _syncGesturePipelineWithCall();
     });
-    _captions.addListener(_syncCaptionsToField);
   }
 
   void _syncGesturePipelineWithCall() {
@@ -360,30 +353,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
-  void _syncCaptionsToField() {
-    final t = _captions.text;
-    if (_assistController.text != t) {
-      _assistController.text = t;
-      _assistController.selection = TextSelection.collapsed(offset: t.length);
-    }
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void deactivate() {
-    super.deactivate();
-  }
-
   @override
   void dispose() {
     _stopGesturePipeline();
     _call.removeListener(_syncGesturePipelineWithCall);
     unawaited(_remoteGestureSub?.cancel());
-    for (final s in _captionSubs) {
-      unawaited(s.cancel());
-    }
-    _captions.removeListener(_syncCaptionsToField);
-    _captions.dispose();
     _call.dispose();
     _roomController.dispose();
     _signalUrlController.dispose();
@@ -472,13 +446,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Future<void> _closeCall() async {
     if (_closing) return;
     _closing = true;
+    _call.stopSharing(notify: false);
     final scope = SignTalkScope.of(context);
     widget.onClose();
 
     if (_call.isActive && !_callWasLogged) {
       _callWasLogged = true;
       await scope.activityLogs.addCall(
-        ownerId: scope.authService.currentUser?.userId ?? AuthService.demoUserId,
+        ownerId:
+            scope.authService.currentUser?.userId ?? AuthService.demoUserId,
         contactName: widget.contactName,
         roomId: _roomController.text.trim(),
       );
@@ -487,41 +463,47 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     await _remoteGestureSub?.cancel();
     _remoteGestureSub = null;
     _stopGesturePipeline();
-    await _stopCaptions();
-    await _call.hangUp();
+    if (mounted) await _call.hangUp();
   }
 
-  Future<void> _startCaptions() async {
-    if (_captionsListening) return;
-    final scope = SignTalkScope.of(context);
-    final speech = _speech = scope.speechRecognition;
-    if (_call.isActive) await _call.releaseMicForSpeechRecognition();
-    final ok = await speech.initialize();
-    if (!mounted) return;
-    if (!ok) {
-      _showSnack('Speech recognition unavailable in this browser.');
+  Future<void> _toggleCaptions() async {
+    if (_call.sharing) {
+      _call.stopSharing();
       return;
     }
-    speech.setLocale(SignTalkScope.preferencesOf(context).speechLocale);
-    _captionSubs
-      ..add(speech.partialTranscriptStream.listen(_captions.applyPartial))
-      ..add(speech.finalTranscriptStream.listen(_captions.applyFinal));
-    _captions.onListenStarted();
-    await speech.startListening();
-    setState(() => _captionsListening = true);
-    _showSnack('Captions on — call mic muted to avoid conflict.');
-  }
-
-  Future<void> _stopCaptions() async {
-    if (!_captionsListening) return;
-    for (final s in _captionSubs) {
-      unawaited(s.cancel());
+    if (!_call.micEnabled || !_call.hasLocalAudio) {
+      _showSnack('Unmute your microphone to share captions.');
+      return;
     }
-    _captionSubs.clear();
-    await _speech?.stopListening();
-    await _call.restoreMicAfterSpeechRecognition();
-    if (mounted && !_closing) {
-      setState(() => _captionsListening = false);
+    final allowed = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Share live captions?'),
+        content: const Text(
+          'Choose Gemini or browser speech recognition. Both may send audio to an online service. '
+          'Both people will see your words. Google may use free-tier data to improve its products. '
+          'Captions resume when someone rejoins this room. Muting or ending your call stops sharing.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'gemini'),
+            child: const Text('Gemini'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'browser'), child: const Text('Browser')),
+        ],
+      ),
+    );
+    if (!mounted || _closing) return;
+    if (allowed == 'gemini') {
+      await _call.startSharing();
+    } else if (allowed == 'browser') {
+      final locale = SignTalkScope.preferencesOf(context).speechLocale;
+      await _call.startBrowserSharing(locale);
     }
   }
 
@@ -655,7 +637,12 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                       ),
                     ),
                   ),
+                if (_call.canCaption) _SpeechStrip(call: _call),
                 _CallControls(
+                  captionAction: _call.canCaption
+                      ? () => unawaited(_toggleCaptions())
+                      : null,
+                  sharing: _call.sharing,
                   enabled: true,
                   micOn: _call.micEnabled,
                   cameraOn: _call.cameraEnabled,
@@ -667,10 +654,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                 if (_assistExpanded)
                   _AssistancePanel(
                     controller: _assistController,
-                    captionsListening: _captionsListening,
                     islStatus: islStatus,
-                    onStartCaptions: () => unawaited(_startCaptions()),
-                    onStopCaptions: () => unawaited(_stopCaptions()),
                     onSpeak: () => unawaited(_speakAssistText()),
                     onTryIsl: () => unawaited(_tryIslFromCall()),
                   ),
@@ -960,8 +944,6 @@ class _GestureCaptionChip extends StatelessWidget {
   }
 }
 
-
-
 class _LobbyPanel extends StatelessWidget {
   const _LobbyPanel({
     required this.roomController,
@@ -1045,6 +1027,8 @@ class _CallControls extends StatelessWidget {
   const _CallControls({
     required this.enabled,
     required this.micOn,
+    required this.captionAction,
+    required this.sharing,
     required this.cameraOn,
     required this.onDark,
     required this.onToggleMic,
@@ -1054,6 +1038,8 @@ class _CallControls extends StatelessWidget {
 
   final bool enabled;
   final bool micOn;
+  final VoidCallback? captionAction;
+  final bool sharing;
   final bool cameraOn;
   final bool onDark;
   final VoidCallback onToggleMic;
@@ -1079,6 +1065,16 @@ class _CallControls extends StatelessWidget {
             onDark: onDark,
             onTap: enabled ? onToggleCamera : null,
           ),
+          if (captionAction != null)
+            _RoundBtn(
+              icon: sharing
+                  ? Icons.closed_caption
+                  : Icons.closed_caption_outlined,
+              label: sharing ? 'Stop CC' : 'Share CC',
+              color: sharing ? SignTalkColors.primaryBlue : null,
+              onDark: onDark,
+              onTap: captionAction,
+            ),
           _RoundBtn(
             icon: Icons.call_end,
             label: 'End',
@@ -1130,6 +1126,8 @@ class _RoundBtn extends StatelessWidget {
       button: true,
       enabled: !disabled,
       label: label,
+      excludeSemantics: true,
+      onTap: onTap,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1161,19 +1159,13 @@ class _RoundBtn extends StatelessWidget {
 class _AssistancePanel extends StatelessWidget {
   const _AssistancePanel({
     required this.controller,
-    required this.captionsListening,
     required this.islStatus,
-    required this.onStartCaptions,
-    required this.onStopCaptions,
     required this.onSpeak,
     required this.onTryIsl,
   });
 
   final TextEditingController controller;
-  final bool captionsListening;
   final String islStatus;
-  final VoidCallback onStartCaptions;
-  final VoidCallback onStopCaptions;
   final VoidCallback onSpeak;
   final VoidCallback onTryIsl;
 
@@ -1203,39 +1195,125 @@ class _AssistancePanel extends StatelessWidget {
               minLines: 2,
               maxLines: 3,
               decoration: const InputDecoration(
-                hintText: 'Captions / text for TTS…',
+                hintText: 'Type text to speak…',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
             ),
             const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: captionsListening
-                        ? onStopCaptions
-                        : onStartCaptions,
-                    child: Text(
-                      captionsListening ? 'Stop captions' : 'Captions',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: onSpeak,
-                    child: const Text('Speak'),
-                  ),
-                ),
-              ],
-            ),
+            FilledButton(onPressed: onSpeak, child: const Text('Speak')),
             TextButton(
               onPressed: onTryIsl,
               child: const Text('ISL adapter status'),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SpeechStrip extends StatefulWidget {
+  const _SpeechStrip({required this.call});
+  final WebRtcCallService call;
+
+  @override
+  State<_SpeechStrip> createState() => _SpeechStripState();
+}
+
+class _SpeechStripState extends State<_SpeechStrip> {
+  late final StreamSubscription<SpeechCaptionMessage> _sub;
+  final _lines = <bool, SpeechCaptionMessage>{};
+  final _expiry = <bool, Timer>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.call.speechCaptions.listen((msg) {
+      if (!mounted || (msg.local && !widget.call.sharing)) return;
+      setState(() => _lines[msg.local] = msg);
+      _expiry[msg.local]?.cancel();
+      _expiry[msg.local] = Timer(const Duration(seconds: 6), () {
+        if (mounted) setState(() => _lines.remove(msg.local));
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(_SpeechStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.call.sharing) {
+      _expiry.remove(true)?.cancel();
+      _lines.remove(true);
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sub.cancel());
+    for (final timer in _expiry.values) {
+      timer.cancel();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final call = widget.call;
+    final status =
+        call.captionError ??
+        (call.sharing && !_lines.containsKey(true)
+            ? (call.captionReady
+                  ? 'Sharing captions - listening...'
+                  : 'Connecting to Gemini...')
+            : null);
+    if (_lines.isEmpty && status == null) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xff222329),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final local in [false, true])
+            if (_lines[local] case final msg?)
+              Semantics(
+                liveRegion: msg.isFinal,
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: local ? 'You  ' : 'Partner  ',
+                        style: TextStyle(
+                          color: local
+                              ? const Color(0xff9dc9ff)
+                              : const Color(0xff8ce5c4),
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      TextSpan(
+                        text: msg.text.length > 95
+                            ? '... ${String.fromCharCodes(msg.text.runes.toList().reversed.take(90).toList().reversed)}'
+                            : msg.text,
+                      ),
+                    ],
+                  ),
+                  style: TextStyle(
+                    color: msg.isFinal ? Colors.white : Colors.white70,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+          if (status != null)
+            Text(
+              status,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+        ],
       ),
     );
   }

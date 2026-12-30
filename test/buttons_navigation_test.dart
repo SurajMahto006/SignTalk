@@ -79,6 +79,31 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       expect(find.text('Accessibility'), findsOneWidget);
+
+      // Verify the chat screen uses persistent history after navigation.
+      await tester.tap(find.text('Conversations'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Say Hello'));
+      await tester.pumpAndSettle();
+      const greeting = 'Hello! I am using SignTalk to communicate.';
+      await tester.tap(find.byTooltip('Back to Home'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Conversations'));
+      await tester.pumpAndSettle();
+      expect(find.text(greeting), findsOneWidget);
+      expect(find.text('Today'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear conversation messages'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Back to Home'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Start a Conversation'));
+      await tester.tap(find.text('Start a Conversation'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Say Hello'), findsOneWidget);
+      expect(find.text(greeting), findsNothing);
     },
   );
 }

@@ -47,7 +47,9 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
       }
     });
     _transcript.addListener(_syncFieldFromTranscript);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _openCameraAndCaptions());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_openCameraAndCaptions());
+    });
   }
 
   void _syncFieldFromTranscript() {
@@ -65,7 +67,12 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
     speech.setLocale(SignTalkScope.preferencesOf(context).speechLocale);
 
     _subs
-      ..add(speech.statusStream.listen((s) => setState(() => _statusMessage = s)))
+      ..add(speech.statusStream.listen((s) {
+        setState(() => _statusMessage = s);
+        if (s.startsWith('Listening') && speech.lastPermissionGranted == true) {
+          scope.permissionStatus.reportMicrophone(granted: true, detail: 'Speech to Text');
+        }
+      }))
       ..add(speech.partialTranscriptStream.listen(_transcript.applyPartial))
       ..add(speech.finalTranscriptStream.listen(_transcript.applyFinal))
       ..add(speech.errorStream.listen((e) {
@@ -79,7 +86,7 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
       ..add(speech.listeningStream.listen((listening) {
         setState(() => _isListening = listening);
         _captionRestart?.cancel();
-        if (!listening && _cameraActive && !_isPaused && _lastError == null) {
+        if (!listening && !_isPaused && _lastError == null) {
           _captionRestart = Timer(const Duration(milliseconds: 500), () {
             if (mounted && !_isListening && _lastError == null && !_isPaused) {
               unawaited(_speech?.startListening());
@@ -97,25 +104,33 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
   }
 
   Future<void> _openCameraAndCaptions() async {
+    await SignTalkScope.of(context).speechRecognition.preferGemini();
+    if (!mounted) return;
     await _bindSpeech();
     if (!mounted) return;
     final scope = SignTalkScope.of(context);
+    // Camera permission and preview startup must never block the microphone.
+    unawaited(_startListening());
     final camera = scope.cameraPreview;
     final started = camera.isActive || await camera.start();
+    if (!mounted) {
+      if (started) await camera.stop();
+      return;
+    }
     scope.permissionStatus.reportCamera(
       granted: camera.lastPermissionGranted ?? started,
       detail: started ? 'Speech captions' : camera.lastError,
     );
-    if (!mounted) return;
     setState(() {
       _cameraActive = started;
-      _cameraError = started ? null : camera.lastError;
+      _cameraError = started ? null : 'Camera unavailable. You can still use captions.';
     });
-    if (started) await _startListening();
   }
 
   @override
   void deactivate() {
+    _captionRestart?.cancel();
+    _isPaused = true;
     final preview = SignTalkScope.of(context).cameraPreview;
     unawaited(preview.stop());
     SignTalkScope.of(context).textToSpeech.stop();
@@ -149,27 +164,22 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
       return;
     }
     _transcript.onListenStarted();
-    _lastError = null;
+    setState(() => _lastError = null);
     await speech.startListening();
-    final granted = speech.lastPermissionGranted;
-    if (granted != null) {
-      scope.permissionStatus.reportMicrophone(
-        granted: granted,
-        detail: granted ? 'Speech to Text' : 'Denied in browser',
-      );
-    }
-    setState(() {});
+    if (!mounted) return;
   }
 
   Future<void> _togglePause() async {
     final speech = SignTalkScope.of(context).speechRecognition;
-    if (_isPaused) {
-      speech.resumeUser();
+    if (_isPaused || _lastError != null) {
+      await speech.preferGemini();
+      if (!mounted) return;
       setState(() => _isPaused = false);
+      await _startListening();
     } else {
-      speech.pauseUser();
-      await speech.stopListening();
       setState(() => _isPaused = true);
+      _captionRestart?.cancel();
+      await speech.stopListening();
     }
   }
 
@@ -203,9 +213,7 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
   @override
   Widget build(BuildContext context) {
     final tts = SignTalkScope.of(context).textToSpeech;
-    final statusText = _isPaused
-        ? 'Paused'
-        : (_isListening ? 'Listening…' : (_lastError ?? _statusMessage));
+    final statusText = _isPaused ? 'Paused' : (_lastError ?? _statusMessage);
 
     return ListenableBuilder(
       listenable: tts,
@@ -237,12 +245,16 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               child: Column(
                 children: [
+                  Text(statusText, textAlign: TextAlign.center),
+                  const Text('Speech may be processed online.', textAlign: TextAlign.center),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton(
                           onPressed: () => unawaited(_togglePause()),
-                          child: Text(_isPaused ? 'Resume captions' : 'Pause captions'),
+                          child: Text(_lastError != null && !_isPaused
+                              ? 'Retry captions'
+                              : _isPaused ? 'Resume captions' : 'Pause captions'),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -370,6 +382,8 @@ class _TalkingCamera extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 child: Text(
                   caption,
+                  maxLines: 5,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 18,

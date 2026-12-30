@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
+import '../../services/communication/chat_time.dart';
 import '../../services/contacts/contact_item.dart';
 import '../../services/isl/text_to_sign_reference.dart';
 import '../../services/speech/speech_recognition_service.dart';
@@ -50,9 +51,12 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
 
   ConversationInputMode _mode = ConversationInputMode.type;
   bool _dictating = false;
+  String _speechStatus = '';
+  String _dictationBase = '';
+  bool _dictationEdited = false;
   final List<StreamSubscription<dynamic>> _speechSubs = [];
 
-  final List<ChatMessage> _messages = [];
+  String get _ownerId => SignTalkScope.of(context).authService.currentUser?.userId ?? AuthService.demoUserId;
   bool _speakAfterSend = true;
   bool _loadedSpeakPreference = false;
   String? _translateHint;
@@ -95,16 +99,25 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   void _bindSpeechForComposer() {
     final speech = SignTalkScope.of(context).speechRecognition;
     _speechSubs
+      ..add(speech.statusStream.listen((status) {
+        if (mounted && _mode == ConversationInputMode.speak) setState(() => _speechStatus = status);
+      }))
+      ..add(speech.partialTranscriptStream.listen((text) {
+        if (_mode != ConversationInputMode.speak || !_dictating || _dictationEdited) return;
+        setState(() {
+          _inputController.text = [_dictationBase, text.trim()].where((part) => part.isNotEmpty).join(' ');
+          _inputController.selection = TextSelection.collapsed(offset: _inputController.text.length);
+        });
+      }))
       ..add(
         speech.finalTranscriptStream.listen((text) {
-          if (_mode != ConversationInputMode.speak || text.trim().isEmpty) {
+          if (_mode != ConversationInputMode.speak || text.trim().isEmpty || _dictationEdited) {
             return;
           }
           setState(() {
-            _inputController.text = _inputController.text.isEmpty
-                ? text.trim()
-                : '${_inputController.text.trim()} ${text.trim()}';
-            _dictating = false;
+            _dictationBase = [_dictationBase, text.trim()].where((part) => part.isNotEmpty).join(' ');
+            _inputController.text = _dictationBase;
+            _inputController.selection = TextSelection.collapsed(offset: _inputController.text.length);
           });
         }),
       )
@@ -173,6 +186,12 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       return;
     }
 
+    if (_mode == ConversationInputMode.speak) {
+      await scope.speechRecognition.stopListening();
+      if (!mounted) return;
+      _dictating = false;
+    }
+
     final kind = _pendingRecognizedSign
         ? ChatMessageKind.recognizedSign
         : switch (_mode) {
@@ -181,20 +200,17 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           };
     _pendingRecognizedSign = false;
 
+    final ownerId = _ownerId;
+    unawaited(scope.conversations.append(
+      ownerId: ownerId, contactName: widget.contactName, kind: kind.name,
+      body: text, createdAt: DateTime.now(),
+    ));
     setState(() {
-      _messages.add(
-        ChatMessage(
-          kind: kind,
-          body: text,
-          timeLabel: _formatTime(DateTime.now()),
-          showDelivered: kind == ChatMessageKind.recognizedSign,
-        ),
-      );
       _inputController.clear();
       _translateHint = null;
     });
     await scope.activityLogs.addChat(
-      ownerId: scope.authService.currentUser?.userId ?? AuthService.demoUserId,
+      ownerId: ownerId,
       contactName: widget.contactName,
       preview: text,
     );
@@ -209,12 +225,18 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
 
   Future<void> _startDictation(SignTalkScope scope) async {
     final speech = scope.speechRecognition;
+    await speech.preferGemini();
+    if (!mounted) return;
     final ok = await speech.initialize();
     if (!ok) {
       _showSnack('Speech recognition is unavailable in this browser.');
       return;
     }
-    setState(() => _dictating = true);
+    setState(() {
+      _dictationBase = _inputController.text.trim();
+      _dictationEdited = false;
+      _dictating = true;
+    });
     await speech.startListening();
     final granted = speech.lastPermissionGranted;
     if (granted != null) {
@@ -302,16 +324,22 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                   color: SignTalkColors.callRed,
                 ),
                 title: const Text('Clear conversation messages'),
-                onTap: () {
+                onTap: () async {
                   Navigator.pop(ctx);
-                  if (_messages.isEmpty) {
+                  final store = SignTalkScope.of(context).conversations;
+                  final ownerId = _ownerId;
+                  if (store.messagesFor(ownerId: ownerId, contactName: widget.contactName).isEmpty) {
                     _showSnack('No messages to clear.');
                     return;
                   }
-                  setState(() {
-                    _messages.clear();
-                    _translateHint = null;
-                  });
+                  try {
+                    await store.clearMessages(ownerId: ownerId, contactName: widget.contactName);
+                  } catch (_) {
+                    if (mounted) _showSnack('Cleared on this device. Cloud deletion failed.');
+                    return;
+                  }
+                  if (!mounted) return;
+                  setState(() => _translateHint = null);
                   _showSnack('Conversation cleared.');
                 },
               ),
@@ -333,7 +361,13 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           onMore: _showMoreOptions,
         ),
         Expanded(
-          child: _messages.isEmpty
+          child: ListenableBuilder(
+            listenable: SignTalkScope.of(context).conversations,
+            builder: (context, _) {
+              final messages = SignTalkScope.of(context).conversations.messagesFor(
+                ownerId: _ownerId, contactName: widget.contactName,
+              );
+              return messages.isEmpty
               ? _EmptyConversation(
                   contactName: widget.contactName,
                   onVideoCall: widget.onOpenVideoCall,
@@ -346,24 +380,38 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               : ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  itemCount: _messages.length + 1,
+                  itemCount: messages.length,
                   itemBuilder: (context, index) {
-                    if (index == 0) {
-                      return const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 8),
-                        child: Center(child: _DatePill(label: 'Today, 14 Oct')),
-                      );
-                    }
-                    final message = _messages[index - 1];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: _MessageBubble(
-                        message: message,
-                        onSpeak: () => unawaited(_speakMessage(message.body)),
-                      ),
+                    final saved = messages[index];
+                    final date = saved.createdAt.toLocal();
+                    final firstOfDay = index == 0 || !DateUtils.isSameDay(
+                      messages[index - 1].createdAt.toLocal(), date,
                     );
+                    final kind = ChatMessageKind.values.firstWhere(
+                      (kind) => kind.name == saved.kind,
+                      orElse: () => ChatMessageKind.typed,
+                    );
+                    return Column(children: [
+                      if (firstOfDay)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: _DatePill(label: chatDayLabel(date, DateTime.now())),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _MessageBubble(
+                          message: ChatMessage(
+                            body: saved.body, kind: kind, timeLabel: _formatTime(date),
+                            showDelivered: kind == ChatMessageKind.recognizedSign,
+                          ),
+                          onSpeak: () => unawaited(_speakMessage(saved.body)),
+                        ),
+                      ),
+                    ]);
                   },
-                ),
+                );
+            },
+          ),
         ),
         if (_mode == ConversationInputMode.translate && _translateHint != null)
           Padding(
@@ -373,6 +421,8 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
+        if (_mode == ConversationInputMode.speak && _speechStatus.isNotEmpty)
+          Text('$_speechStatus • Speech may be processed online.'),
         _ComposerSection(
           mode: _mode,
           dictating: _dictating,
@@ -385,6 +435,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
             );
           },
           onTextChanged: (v) => setState(() {
+            if (_mode == ConversationInputMode.speak && _dictating) _dictationEdited = true;
             _translateHint = _mode == ConversationInputMode.translate
                 ? TextToSignReference.hintForText(v)
                 : null;

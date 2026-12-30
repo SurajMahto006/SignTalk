@@ -67,8 +67,9 @@ class _CameraPreviewWeb implements CameraPreviewService {
       _paused = false;
       return true;
     } catch (e) {
-      _lastPermissionGranted = _isPermissionError(e);
-      _lastError = _lastPermissionGranted == true
+      final denied = _isPermissionError(e);
+      _lastPermissionGranted = denied ? false : null;
+      _lastError = denied
           ? 'Camera permission was denied.'
           : 'Could not start camera: $e';
       await stop();

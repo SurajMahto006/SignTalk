@@ -52,7 +52,11 @@ void main() {
       createdAt: DateTime(2026, 10, 20),
     );
 
-    await store.clearContact(ownerId: 'demo', contactName: 'Demo contact');
+    await store.clearMessages(ownerId: 'demo', contactName: 'Demo contact');
+    final reopened = ConversationStore();
+    await reopened.load();
+    expect(reopened.messagesFor(ownerId: 'demo', contactName: 'Demo contact'), isEmpty);
+    expect(reopened.messagesFor(ownerId: 'demo', contactName: 'Other').single.body, 'Two');
 
     expect(
       store.messagesFor(ownerId: 'demo', contactName: 'Demo contact'),
@@ -62,6 +66,25 @@ void main() {
       store.messagesFor(ownerId: 'demo', contactName: 'Other').single.body,
       'Two',
     );
+  });
+
+  test('rapid sends survive reload in order with their original message types', () async {
+    final store = ConversationStore();
+    await Future.wait([
+      for (final kind in ['spoken', 'recognizedSign'])
+        store.append(
+          ownerId: 'demo',
+          contactName: 'Team',
+          kind: kind,
+          body: 'A $kind message',
+          createdAt: DateTime(2026, 12, 30),
+        ),
+    ]);
+    final reopened = ConversationStore();
+    await reopened.load();
+    final messages = reopened.messagesFor(ownerId: 'demo', contactName: 'Team');
+    expect(messages.map((message) => message.kind), ['spoken', 'recognizedSign']);
+    expect(messages.map((message) => message.body), ['A spoken message', 'A recognizedSign message']);
   });
 
   test('two accounts keep separate chats with the same contact', () async {

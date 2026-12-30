@@ -1,5 +1,5 @@
 /**
- * SignTalk signaling server — relays SDP + ICE between peers in a room.
+ * SignTalk signaling server for two-person WebRTC rooms.
  * Run: cd tools/signaling-server && npm install && npm start
  */
 const fs = require('fs');
@@ -7,7 +7,10 @@ const http = require('http');
 const path = require('path');
 const WebSocket = require('ws');
 const room = require('./signaling-room');
+const { freeTierConfig, allowedCaptionOrigin } = require('./caption-config');
+const { createCaptions } = require('./gemini');
 
+const host = process.env.SIGNALING_HOST || '127.0.0.1';
 const port = Number(process.env.PORT || process.env.SIGNALING_PORT || 8765);
 const staticDir = path.resolve(
   process.env.STATIC_DIR || path.join(__dirname, '..', '..', 'build', 'web'),
@@ -53,6 +56,11 @@ function serveStatic(req, res) {
   } catch (_) {
     res.writeHead(400);
     res.end('Bad request');
+    return true;
+  }
+  if (urlPath.split(/[\\/]/).some(part => part.toLowerCase().startsWith('.env'))) {
+    res.writeHead(404);
+    res.end();
     return true;
   }
   if (urlPath.includes('\0')) {
@@ -105,20 +113,83 @@ const server = http.createServer((req, res) => {
   }
 });
 
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ server, maxPayload: 256 * 1024 });
 
 wss.on('connection', (ws, req) => {
+  // Keep arbitrary websites from joining a private loopback demo.
+  if (host === '127.0.0.1' && req.headers.origin &&
+      !allowedCaptionOrigin(req.headers.origin, req.headers.host)) {
+    ws.close(1008, 'Untrusted origin');
+    return;
+  }
   const clientIp = req.socket.remoteAddress;
   console.log(`[signaling] connect from ${clientIp}`);
 
-  ws.on('message', (raw) => {
+  const peers = () => room.peersInRoom(rooms, ws.room, ws);
+  let captionId;
+  const status = state => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'caption_status', state, id: captionId}));
+  };
+  const captions = ws.captions = createCaptions({
+    connect: server.connectGemini,
+    status,
+    caption(text, final) {
+      const listeners = peers();
+      if (listeners.length !== 1 || ws.readyState !== WebSocket.OPEN) return;
+      const event = { type: 'speech_caption', from: ws.participantId, text, final };
+      ws.send(JSON.stringify({...event, local: true, id: captionId}));
+      listeners[0].send(JSON.stringify(event));
+    },
+  });
+
+  let standalone = false;
+  let standaloneId;
+  const standaloneCaptions = createCaptions({
+    connect: server.connectGemini,
+    status(state) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'transcription_status', state, id: standaloneId}));
+      }
+    },
+    caption(text, final) {
+      if (standalone && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'transcription_result', text, final, id: standaloneId}));
+      }
+    },
+  });
+
+  ws.on('message', (raw, binary) => {
+    if (binary) {
+      if (standalone) return standaloneCaptions.audio(raw);
+      if (ws.room && peers().length === 1) captions.audio(raw);
+      return;
+    }
     const msg = room.parseMessage(raw);
     if (!msg || typeof msg.type !== 'string') {
       console.log(`[signaling] ignore invalid JSON from ${clientIp}`);
       return;
     }
 
+    if (msg.type === 'transcription_start') {
+      if (ws.room || standalone || !Number.isSafeInteger(msg.id)) return;
+      standaloneId = msg.id;
+      if (!allowedCaptionOrigin(req.headers.origin, req.headers.host)) {
+        return ws.send(JSON.stringify({type: 'transcription_status', state: 'origin', id: standaloneId}));
+      }
+      const config = freeTierConfig();
+      if (config.error) {
+        return ws.send(JSON.stringify({type: 'transcription_status', state: config.error, id: standaloneId}));
+      }
+      standalone = true;
+      return standaloneCaptions.start(config.key);
+    }
+    if (msg.type === 'transcription_stop') {
+      standalone = false;
+      return standaloneCaptions.stop();
+    }
+
     if (msg.type === 'join') {
+      if (ws.room || standalone) return;
       const result = room.handleJoin(rooms, ws, msg);
       if (result.error) {
         ws.send(JSON.stringify({ type: 'error', message: result.error }));
@@ -152,6 +223,25 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    if (msg.type === 'caption_start') {
+      if (!Number.isSafeInteger(msg.id)) return;
+      captionId = msg.id;
+      if (peers().length !== 1) return status('unavailable');
+      if (!allowedCaptionOrigin(req.headers.origin, req.headers.host)) return status('origin');
+      const config = freeTierConfig();
+      if (config.error) return status(config.error);
+      return captions.start(config.key);
+    }
+    if (msg.type === 'caption_stop') return captions.stop();
+    if (msg.type === 'speech_caption') {
+      // Legacy client captions may only represent the sending peer.
+      if (typeof msg.text === 'string') {
+        for (const peer of peers()) peer.send(JSON.stringify({
+          type: msg.type, from: ws.participantId, text: msg.text.slice(-240), final: msg.final !== false
+        }));
+      }
+      return;
+    }
     if (!room.canRelay(msg)) {
       console.log(`[signaling] blocked type=${msg.type} from ${clientIp}`);
       return;
@@ -164,13 +254,17 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', (code) => {
+    standalone = false;
+    standaloneCaptions.stop();
+    captions.stop();
     const roomId = ws.room;
     const left = room.handleLeave(rooms, ws);
     console.log(`[signaling] close from=${clientIp} room=${roomId ?? '(none)'} code=${code}`);
     if (left.notifyPeers && left.room) {
       for (const peer of room.peersInRoom(rooms, left.room, ws)) {
+        peer.captions.stop();
         peer.send(
-          JSON.stringify({ type: 'peer_left', room: left.room, peers: left.peers }),
+          JSON.stringify({ type: 'peer_left', room: left.room, peers: room.peersInRoom(rooms, left.room, peer).length, role: peer.role }),
         );
       }
     }
@@ -181,6 +275,7 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-server.listen(port, '0.0.0.0', () => {
-  console.log(`SignTalk signaling on ws://0.0.0.0:${port}`);
+module.exports = server;
+if (require.main === module) server.listen(port, host, () => {
+  console.log(`SignTalk signaling on ws://${host}:${port}`);
 });
