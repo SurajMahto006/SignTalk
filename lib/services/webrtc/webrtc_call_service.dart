@@ -7,6 +7,9 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../gesture/gesture_detection.dart';
+import '../speech/call_audio.dart'
+    if (dart.library.js_interop) '../speech/call_audio_web.dart';
+import '../speech/speech_recognition_service.dart';
 import 'call_media_state.dart';
 import 'ice_candidate_buffer.dart';
 import 'webrtc_call_config.dart';
@@ -77,7 +80,161 @@ class WebRtcCallService extends ChangeNotifier {
   Stream<IslCaptionMessage> get islCaptions => _islCaptionController.stream;
 
   /// Remote peer speech-to-text, relayed so the signer can read it.
-  Stream<SpeechCaptionMessage> get speechCaptions => _speechCaptionController.stream;
+  Stream<SpeechCaptionMessage> get speechCaptions =>
+      _speechCaptionController.stream;
+
+  bool get canCaption =>
+      connectionState == CallConnectionState.connected &&
+      mediaPathState == CallMediaPathState.connected &&
+      signalingState == CallSignalingState.joined &&
+      peersInRoom == 1 &&
+      _signalingJoined;
+
+  CallAudio? _tap;
+  SpeechRecognitionService? _browserSpeech;
+  final List<StreamSubscription<dynamic>> _browserSubscriptions = [];
+  Timer? _captionTimeout;
+  bool _ready = false;
+  bool _resumeGemini = false;
+  String? _resumeBrowserLocale;
+  int _captionId = 0;
+  bool get sharing => _tap != null || _browserSpeech != null;
+  bool get captionReady => _ready;
+  String? captionError;
+
+  Future<void> startSharing() async {
+    final stream = _localStream;
+    if (!canCaption ||
+        sharing ||
+        !micEnabled ||
+        !hasLocalAudio ||
+        stream == null) {
+      return;
+    }
+    final tap = _tap = CallAudio();
+    final id = ++_captionId;
+    captionError = null;
+    notifyListeners();
+    _captionTimeout = Timer(const Duration(seconds: 16), () {
+      if (_tap == tap) _captionFailed('Caption server timed out. Try again.');
+    });
+    try {
+      await tap.start(stream, (bytes) {
+        if (_tap != tap || !_ready || !canCaption || !micEnabled) return;
+        _channel?.sink.add(bytes);
+      });
+      if (_tap == tap && canCaption && micEnabled) {
+        _send({'type': 'caption_start', 'id': id});
+      }
+    } catch (_) {
+      if (_tap == tap) {
+        _captionFailed(
+          'Cannot capture audio. Use HTTPS or localhost in a supported browser.',
+        );
+      }
+    }
+  }
+
+  Future<void> startBrowserSharing(String locale) async {
+    if (!canCaption || sharing || !micEnabled || !hasLocalAudio) return;
+    final speech = _browserSpeech = SpeechRecognitionService()..useGemini = false;
+    final id = ++_captionId;
+    speech.setLocale(locale);
+    void publish(String text, bool finalResult) {
+      if (_browserSpeech != speech || !canCaption || text.trim().isEmpty) return;
+      _speechCaptionController.add(SpeechCaptionMessage(fromParticipantId: _participantId, text: text, local: true, isFinal: finalResult));
+      _send({'type': 'speech_caption', 'text': text, 'final': finalResult, 'id': id});
+    }
+    _browserSubscriptions.addAll([
+      speech.partialTranscriptStream.listen((text) => publish(text, false)),
+      speech.finalTranscriptStream.listen((text) => publish(text, true)),
+      speech.errorStream.listen((error) { if (_browserSpeech == speech) _captionFailed(error); }),
+      speech.listeningStream.listen((listening) {
+        if (!listening && _browserSpeech == speech) {
+          Future<void>.delayed(const Duration(milliseconds: 500), () {
+            if (_browserSpeech == speech && canCaption && micEnabled) unawaited(speech.startListening());
+          });
+        }
+      }),
+    ]);
+    _ready = true;
+    captionError = null;
+    notifyListeners();
+    await speech.startListening();
+  }
+
+  void _captionFailed(String error) {
+    stopSharing(notify: false);
+    captionError = error;
+    notifyListeners();
+  }
+
+  void stopSharing({bool notify = true}) {
+    _resumeGemini = false;
+    _resumeBrowserLocale = null;
+    _captionTimeout?.cancel();
+    captionError = null;
+    _ready = false;
+    final tap = _tap;
+    _tap = null;
+    final browser = _browserSpeech;
+    _browserSpeech = null;
+    for (final sub in _browserSubscriptions) { unawaited(sub.cancel()); }
+    _browserSubscriptions.clear();
+    if (browser != null) browser.dispose();
+    tap?.stop();
+    if (tap != null &&
+        _signalingJoined &&
+        signalingState == CallSignalingState.joined) {
+      _send({'type': 'caption_stop'});
+    }
+    if (notify) notifyListeners();
+  }
+
+  void _handleCaptionStatus(Map<String, dynamic> msg) {
+    if (!sharing || msg['id'] != _captionId) return;
+    if (msg['state'] == 'ready') {
+      _captionTimeout?.cancel();
+      _ready = true;
+      notifyListeners();
+      return;
+    }
+    _captionFailed(switch (msg['state']) {
+      'unconfigured' =>
+        'The call server needs a Gemini API key. Audio has not been shared.',
+      'unconfirmed' =>
+        'The server owner must confirm the Gemini Free Tier before sharing.',
+      'invalid_key' => 'Check the Gemini API key on the call server.',
+      'origin' => 'Open SignTalk from the same server to share captions.',
+      'quota' =>
+        'Free Gemini quota reached. Captions stopped. Your call can continue.',
+      'busy' => 'Caption server busy. Try again later.',
+      _ => 'Gemini captions unavailable. Check the connection or API quota and retry.',
+    });
+  }
+
+  @override
+  void notifyListeners() {
+    if (sharing && (!canCaption || !micEnabled)) {
+      final resume = micEnabled && signalingState == CallSignalingState.joined;
+      final gemini = resume && _tap != null;
+      final locale = resume ? _browserSpeech?.localeId : null;
+      stopSharing(notify: false);
+      _resumeGemini = gemini;
+      _resumeBrowserLocale = locale;
+    } else if (!micEnabled) {
+      _resumeGemini = false;
+      _resumeBrowserLocale = null;
+    } else if (canCaption && !sharing) {
+      final gemini = _resumeGemini;
+      final locale = _resumeBrowserLocale;
+      _resumeGemini = false;
+      _resumeBrowserLocale = null;
+      if (gemini) unawaited(startSharing());
+      if (locale != null) unawaited(startBrowserSharing(locale));
+    }
+    super.notifyListeners();
+  }
 
   bool get isActive =>
       connectionState == CallConnectionState.connecting ||
@@ -199,6 +356,16 @@ class WebRtcCallService extends ChangeNotifier {
         },
       );
 
+      try {
+        mediaPathState = CallMediaPathState.preparingLocalMedia;
+        notifyListeners();
+        await _preparePeerConnection();
+      } catch (e) {
+        if (session != _signalingGeneration) return;
+        _failMedia('Could not access camera/microphone: $e');
+        return;
+      }
+      if (session != _signalingGeneration) return;
       _send({
         'type': 'join',
         'room': _roomId,
@@ -208,15 +375,7 @@ class WebRtcCallService extends ChangeNotifier {
       statusMessage = 'Joining room…';
       notifyListeners();
 
-      try {
-        mediaPathState = CallMediaPathState.preparingLocalMedia;
-        notifyListeners();
-        await _preparePeerConnection();
-        _startNegotiationTimeout(session);
-      } catch (e) {
-        if (session != _signalingGeneration) return;
-        _failMedia('Could not access camera/microphone: $e');
-      }
+      _startNegotiationTimeout(session);
     } catch (e) {
       if (session != _signalingGeneration) return;
       _failSignaling('Could not connect signaling: $e');
@@ -470,6 +629,9 @@ class WebRtcCallService extends ChangeNotifier {
 
   /// Host resets peer connection so a new guest can complete offer/answer.
   Future<void> _prepareForPeerRejoin() async {
+    _clearNegotiationTimeout();
+    mediaPathState = CallMediaPathState.reconnecting;
+    notifyListeners();
     await _clearRemoteMedia();
     _iceBuffer.reset();
     await _peerConnection?.close();
@@ -615,11 +777,14 @@ class WebRtcCallService extends ChangeNotifier {
           }
           statusMessage = _isHost
               ? (peersInRoom == 0
-                  ? 'Waiting for the other person in this room…'
-                  : 'Connecting to the other person…')
+                    ? 'Waiting for the other person in this room…'
+                    : 'Connecting to the other person…')
               : 'Connecting to the other person…';
           notifyListeners();
-          if (_isHost && peersInRoom > 0 && !_makingOffer && _peerConnection != null) {
+          if (_isHost &&
+              peersInRoom > 0 &&
+              !_makingOffer &&
+              _peerConnection != null) {
             await _createAndSendOffer();
           }
         case 'peer_joined':
@@ -631,6 +796,7 @@ class WebRtcCallService extends ChangeNotifier {
             await _createAndSendOffer();
           }
         case 'peer_left':
+          _isHost = msg['role'] == 'host' || msg['role'] == null;
           peersInRoom =
               (msg['peers'] as num?)?.toInt() ?? max(0, peersInRoom - 1);
           await _prepareForPeerRejoin();
@@ -651,6 +817,8 @@ class WebRtcCallService extends ChangeNotifier {
           _handleGestureCaption(msg);
         case 'isl_caption':
           _handleIslCaption(msg);
+        case 'caption_status':
+          _handleCaptionStatus(msg);
         case 'speech_caption':
           _handleSpeechCaption(msg);
       }
@@ -728,39 +896,25 @@ class WebRtcCallService extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool sendSpeechCaption(String text) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty || !_signalingJoined || _participantId == null) return false;
-    final clipped = trimmed.length > 240 ? trimmed.substring(trimmed.length - 240) : trimmed;
-    _send({
-      'type': 'speech_caption',
-      'from': _participantId,
-      'text': clipped,
-    });
-    return true;
-  }
-
   void _handleSpeechCaption(Map<String, dynamic> msg) {
-    final from = msg['from']?.toString();
-    if (from != null && from == _participantId) return;
-    final text = msg['text']?.toString().trim() ?? '';
-    if (text.isEmpty) return;
+    if (!canCaption) return;
+    final local = msg['local'] == true;
+    if (local && (!_ready || msg['id'] != _captionId)) return;
+    final text = msg['text'];
+    if (text is! String || text.trim().isEmpty) return;
     _speechCaptionController.add(
-      SpeechCaptionMessage(fromParticipantId: from, text: text),
+      SpeechCaptionMessage(
+        fromParticipantId: msg['from']?.toString(),
+        text: text.trim(),
+        local: local,
+        isFinal: msg['final'] == true,
+      ),
     );
   }
 
   void _send(Map<String, dynamic> message) {
     _logSignaling('send type=${message['type']}');
     _channel?.sink.add(jsonEncode(message));
-  }
-
-  Future<void> releaseMicForSpeechRecognition() async {
-    await setMicEnabled(false);
-  }
-
-  Future<void> restoreMicAfterSpeechRecognition() async {
-    if (isActive) await setMicEnabled(true);
   }
 
   Future<void> setMicEnabled(bool enabled) async {
@@ -830,6 +984,7 @@ class WebRtcCallService extends ChangeNotifier {
   }
 
   Future<void> hangUp({bool notify = true}) async {
+    stopSharing(notify: false);
     _signalingGeneration++;
     _signalingJoined = false;
     _signalingChain = Future<void>.value();

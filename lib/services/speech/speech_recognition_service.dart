@@ -4,19 +4,28 @@ import 'package:flutter/foundation.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import '../webrtc/webrtc_call_config.dart';
+import 'gemini_speech_stub.dart' if (dart.library.js_interop) 'gemini_speech_web.dart';
 
-/// Wraps platform speech recognition (Web Speech API on Chrome web).
+/// Uses Gemini first, with browser recognition after a connection failure.
 ///
 /// See [../speech/BROWSER_SPEECH_LIMITATIONS.md] for browser constraints.
 class SpeechRecognitionService {
   SpeechRecognitionService({SpeechToText? speechToText})
       : _speech = speechToText ?? SpeechToText();
 
+  // speech_to_text retains its first status/error callbacks on its singleton.
+  static final _engineOwners = Expando<SpeechRecognitionService>();
   final SpeechToText _speech;
+  final GeminiSpeech _gemini = GeminiSpeech();
+  bool useGemini = true;
 
   bool _initialized = false;
   bool _listening = false;
   bool _userPaused = false;
+  int _generation = 0;
+  bool _fallbackActive = false;
+  bool _acceptBrowserResults = false;
   String _localeId = 'en_US';
 
   final _statusController = StreamController<String>.broadcast();
@@ -33,7 +42,7 @@ class SpeechRecognitionService {
 
   bool get isListening => _listening;
   bool get isPaused => _userPaused;
-  bool get isAvailable => _initialized && _speech.isAvailable;
+  bool get isAvailable => useGemini ? kIsWeb : _initialized && _speech.isAvailable;
   bool? _lastPermissionGranted;
 
   bool? get lastPermissionGranted => _lastPermissionGranted;
@@ -41,11 +50,14 @@ class SpeechRecognitionService {
   String get localeId => _localeId;
 
   Future<bool> initialize() async {
-    if (_initialized) return _speech.isAvailable;
+    if (useGemini) return kIsWeb;
+    final engine = _speech;
+    _engineOwners[engine] = this;
+    if (_initialized) return engine.isAvailable;
     try {
       _initialized = await _speech.initialize(
-        onError: _onEngineError,
-        onStatus: _onEngineStatus,
+        onError: (error) => _engineOwners[engine]?._onEngineError(error),
+        onStatus: (status) => _engineOwners[engine]?._onEngineStatus(status),
         debugLogging: kDebugMode,
       );
       if (!_initialized) {
@@ -89,8 +101,40 @@ class SpeechRecognitionService {
       _emitStatus('Paused — tap Resume to listen again.');
       return;
     }
+    if (useGemini) {
+      if (_listening) return;
+      final generation = ++_generation;
+      _listening = true;
+      _listeningController.add(true);
+      _emitStatus('Connecting to Gemini…');
+      await _gemini.start(WebRtcCallConfig.signalingUrlForPage(), (type, value) {
+        if (!_listening || generation != _generation) return;
+        if (type == 'ready') { _lastPermissionGranted = true; _emitStatus('Listening with Gemini…'); }
+        if (type == 'partial') _partialController.add(value);
+        if (type == 'final') { _finalController.add(value); _partialController.add(''); }
+        if (type == 'network') {
+          _gemini.stop();
+          useGemini = false;
+          _fallbackActive = true;
+          _listening = false;
+          _partialController.add('');
+          _emitStatus('Gemini connection lost. Switching to browser recognition…');
+          unawaited(startListening());
+        }
+        if (type == 'error') {
+          _emitError(value);
+          _listening = false;
+          _listeningController.add(false);
+        }
+      });
+      return;
+    }
+    final generation = ++_generation;
     await initialize();
+    if (generation != _generation || _userPaused) return;
     if (!_speech.isAvailable) {
+      _listening = false;
+      _listeningController.add(false);
       _emitError(
         kIsWeb
             ? 'Speech recognition is unavailable. Try Chrome or Edge on localhost/https.'
@@ -109,8 +153,12 @@ class SpeechRecognitionService {
       // _speech.listen() prompts for microphone permission directly if needed.
     }
 
+    if (generation != _generation || _userPaused) return;
+
     try {
-      final started = await _speech.listen(
+      _listening = true;
+      _acceptBrowserResults = true;
+      await _speech.listen(
         onResult: _onResult,
         listenOptions: SpeechListenOptions(
           localeId: _localeId,
@@ -119,17 +167,13 @@ class SpeechRecognitionService {
           partialResults: true,
         ),
       );
-      if (started) {
-        _listening = true;
-        _listeningController.add(true);
-        _emitStatus('Listening…');
-      } else {
-        _listening = false;
-        _listeningController.add(false);
-        _emitError(
-          'Could not start listening. Check microphone permission and try again.',
-        );
+      if (generation != _generation || _userPaused) {
+        await _speech.stop();
+        return;
       }
+      _listening = true;
+      _listeningController.add(true);
+      _emitStatus(_fallbackActive ? 'Listening with browser recognition' : 'Listening…');
     } catch (e) {
       final msg = e.toString();
       if (msg.contains('already started') || msg.contains('InvalidStateError')) {
@@ -147,9 +191,12 @@ class SpeechRecognitionService {
   }
 
   Future<void> stopListening() async {
+    _generation++;
+    _acceptBrowserResults = false;
     if (!_listening) return;
     _listening = false;
     _listeningController.add(false);
+    if (useGemini) { _gemini.stop(); _emitStatus('Stopped'); return; }
     try {
       await _speech.stop();
     } catch (_) {}
@@ -180,7 +227,15 @@ class SpeechRecognitionService {
     _emitStatus(_userPaused ? 'Paused' : 'Ready to listen');
   }
 
+  Future<void> preferGemini() async {
+    await stopListening();
+    useGemini = true;
+    _fallbackActive = false;
+    resumeUser();
+  }
+
   void _onResult(SpeechRecognitionResult result) {
+    if (useGemini || _userPaused || !_acceptBrowserResults) return;
     final words = result.recognizedWords;
     if (words.isEmpty) return;
     if (result.finalResult) {
@@ -192,6 +247,9 @@ class SpeechRecognitionService {
   }
 
   void _onEngineError(SpeechRecognitionError error) {
+    if (useGemini) return;
+    _generation++;
+    _acceptBrowserResults = false;
     _listening = false;
     _listeningController.add(false);
     final message = switch (error.errorMsg) {
@@ -205,6 +263,7 @@ class SpeechRecognitionService {
   }
 
   void _onEngineStatus(String status) {
+    if (useGemini) return;
     if (status == 'done' || status == 'notListening') {
       _listening = false;
       _listeningController.add(false);
@@ -212,15 +271,26 @@ class SpeechRecognitionService {
         _emitStatus('Ready to listen');
       }
     } else if (status == 'listening') {
-      _emitStatus('Listening…');
+      _emitStatus(_fallbackActive ? 'Listening with browser recognition' : 'Listening…');
     }
   }
 
-  void _emitStatus(String message) => _statusController.add(message);
-  void _emitError(String message) => _errorController.add(message);
+  void _emitStatus(String message) {
+    if (!_statusController.isClosed) _statusController.add(message);
+  }
+  void _emitError(String message) {
+    if (!_errorController.isClosed) _errorController.add(message);
+  }
 
   void dispose() {
-    unawaited(_speech.stop());
+    _generation++;
+    _acceptBrowserResults = false;
+    _listening = false;
+    _gemini.stop();
+    if (_engineOwners[_speech] == this) {
+      _engineOwners[_speech] = null;
+      unawaited(_speech.stop());
+    }
     _statusController.close();
     _partialController.close();
     _finalController.close();

@@ -118,7 +118,7 @@ class ContactsService extends ChangeNotifier {
       final rawContacts = _prefs!.getStringList(_storageKeyContacts);
       final rawRequests = _prefs!.getStringList(_storageKeyRequests);
 
-      if (rawContacts != null && rawContacts.isNotEmpty) {
+      if (rawContacts != null) {
         _contacts
           ..clear()
           ..addAll(

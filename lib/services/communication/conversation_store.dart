@@ -47,6 +47,17 @@ class ConversationStore extends ChangeNotifier {
   final Map<String, List<StoredChatMessage>> _byContact = {};
   SharedPreferences? _prefs;
   bool isLoaded = false;
+  Future<void>? _initialLoad;
+  final _cloudWrites = <String, Future<void>>{};
+
+  Future<void> _syncThread(String key, Future<void> Function() write) {
+    final previous = _cloudWrites[key] ?? Future<void>.value();
+    final next = previous.then((_) => write(), onError: (Object _) => write());
+    _cloudWrites[key] = next;
+    return next.whenComplete(() {
+      if (identical(_cloudWrites[key], next)) _cloudWrites.remove(key);
+    });
+  }
 
   static String threadKey(String ownerId, String contactName) {
     return '${ownerId.trim().toLowerCase()}::$contactName';
@@ -61,7 +72,9 @@ class ConversationStore extends ChangeNotifier {
     );
   }
 
-  Future<void> load() async {
+  Future<void> load() => _initialLoad ??= _load();
+
+  Future<void> _load() async {
     try {
       _prefs ??= await SharedPreferences.getInstance();
       final raw = _prefs!.getString(_storageKey);
@@ -98,37 +111,44 @@ class ConversationStore extends ChangeNotifier {
     required String body,
     required DateTime createdAt,
   }) async {
-    final list = _byContact.putIfAbsent(
-      threadKey(ownerId, contactName),
-      () => [],
-    );
-    list.add(
-      StoredChatMessage(kind: kind, body: body, createdAt: createdAt),
-    );
+    if (!isLoaded) await load();
+    final key = threadKey(ownerId, contactName);
+    final list = _byContact.putIfAbsent(key, () => []);
+    final message = StoredChatMessage(kind: kind, body: body, createdAt: createdAt);
+    list.add(message);
     if (list.length > _maxPerContact) {
       list.removeRange(0, list.length - _maxPerContact);
     }
-    await _persist();
     notifyListeners();
-    final owner = ownerId.trim().toLowerCase();
-    final cloudId = await CloudDatabase.instance.saveMessage(
-      userId: owner,
-      contactName: contactName,
-      kind: kind,
-      body: body,
-      createdAt: createdAt,
-    );
-    if (cloudId != null && list.isNotEmpty) {
-      final saved = list.last;
-      list[list.length - 1] = StoredChatMessage(
-        kind: saved.kind,
-        body: saved.body,
-        createdAt: saved.createdAt,
-        cloudId: cloudId,
+    final sync = _syncThread(key, () async {
+      final cloudId = await CloudDatabase.instance.saveMessage(
+        userId: ownerId, contactName: contactName, kind: kind,
+        body: body, createdAt: createdAt,
+      );
+      final index = list.indexOf(message);
+      if (cloudId == null || index < 0 || _byContact[key] != list) return;
+      list[index] = StoredChatMessage(
+        kind: kind, body: body, createdAt: createdAt, cloudId: cloudId,
       );
       await _persist();
-      notifyListeners();
-    }
+    });
+    await _persist();
+    await sync;
+  }
+
+  Future<void> clearMessages({
+    required String ownerId,
+    required String contactName,
+  }) async {
+    if (!isLoaded) await load();
+    final key = threadKey(ownerId, contactName);
+    _byContact.remove(key);
+    notifyListeners();
+    final sync = _syncThread(key, () => CloudDatabase.instance.clearMessages(
+      userId: ownerId, contactName: contactName,
+    ));
+    await _persist();
+    await sync;
   }
 
   Future<void> renameContact({

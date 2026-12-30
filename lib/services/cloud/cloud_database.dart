@@ -401,6 +401,18 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
+  Future<void> clearMessages({
+    required String userId,
+    required String contactName,
+  }) async {
+    if (!_canSync(userId)) return;
+    final contact = _contacts(userId).doc(FirebaseConfig.documentId(contactName));
+    final messages = await contact.collection('messages').get();
+    for (final message in messages.docs) {
+      await message.reference.delete();
+    }
+  }
+
   Future<void> deleteContact({
     required String userId,
     required String name,

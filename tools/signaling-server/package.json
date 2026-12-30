@@ -4,9 +4,13 @@
   "description": "Minimal WebSocket room relay for SignTalk WebRTC (run locally on your PC).",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/signaling-room.test.js"
+    "test": "node --test",
+    "test:call": "node smoke/call-captions.cjs"
   },
   "dependencies": {
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
   }
 }

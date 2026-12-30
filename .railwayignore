@@ -11,3 +11,7 @@ tools/isl-sidecar
 stitch_signtalk_accessible_ui_design
 **/node_modules
 *.iml
+.env
+.env.*
+**/.env
+**/.env.*

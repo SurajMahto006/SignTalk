@@ -61,6 +61,15 @@ void main() {
       expect(service.isRequestPending('test_friend'), isFalse);
     });
 
+    test('an intentionally empty contacts list survives a reload', () async {
+      for (final contact in service.savedContacts) {
+        await service.removeContact(contact.id);
+      }
+      final reopened = ContactsService();
+      await reopened.load();
+      expect(reopened.savedContacts, isEmpty);
+    });
+
     test('Removing a contact deletes it from saved contacts', () async {
       final contact = service.savedContacts.first;
       final initialCount = service.savedContacts.length;

@@ -36,3 +36,17 @@ test('canRelay allows offer answer candidate gesture_caption isl_caption', () =>
   assert.equal(room.canRelay({ type: 'speech_caption' }), true);
   assert.equal(room.canRelay({ type: 'join' }), false);
 });
+
+for (const leaver of ['host', 'guest']) {
+  test(`room retains one host when the ${leaver} immediately rejoins`, () => {
+    const rooms = new Map();
+    const host = { readyState: 1 };
+    const guest = { readyState: 1 };
+    const join = ws => room.handleJoin(rooms, ws, { room: 'team' });
+    join(host);
+    join(guest);
+    room.handleLeave(rooms, leaver === 'host' ? host : guest);
+    assert.equal((leaver === 'host' ? guest : host).role, 'host');
+    assert.equal(join({ readyState: 1 }).role, 'guest');
+  });
+}
