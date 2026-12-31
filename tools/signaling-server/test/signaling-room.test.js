@@ -29,6 +29,18 @@ test('parseMessage rejects non-JSON', () => {
   assert.equal(room.parseMessage('not json'), null);
 });
 
+test('inbox delivers a call only when that person is connected', () => {
+  const inboxes = new Map();
+  const caller = { readyState: 1 };
+  const callee = { readyState: 1 };
+  assert.equal(room.registerInbox(inboxes, caller, 'Suraj006').userId, 'suraj006');
+  assert.equal(room.registerInbox(inboxes, callee, 'Priya').userId, 'priya');
+  assert.equal(room.inboxPeer(inboxes, 'priya'), callee);
+  assert.equal(room.inboxPeer(inboxes, 'nobody'), null);
+  room.unregisterInbox(inboxes, callee);
+  assert.equal(room.inboxPeer(inboxes, 'priya'), null);
+});
+
 test('canRelay allows offer answer candidate gesture_caption isl_caption', () => {
   assert.equal(room.canRelay({ type: 'offer' }), true);
   assert.equal(room.canRelay({ type: 'gesture_caption' }), true);
@@ -50,3 +62,51 @@ for (const leaver of ['host', 'guest']) {
     assert.equal(join({ readyState: 1 }).role, 'guest');
   });
 }
+
+test('server CallPresence handles register, queued offline chat, invite, and rejects unregistered invite', async (t) => {
+  const { once } = require('node:events');
+  const WebSocket = require('ws');
+  const server = require('../server');
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port;
+  const sockets = [];
+  t.after(() => {
+    for (const s of sockets) s.terminate();
+    server.close();
+  });
+
+  const alice = new WebSocket(url, { origin: 'http://localhost:8765' });
+  sockets.push(alice);
+  await once(alice, 'open');
+
+  // Unregistered invite must fail cleanly without spoofing
+  alice.send(JSON.stringify({ type: 'invite', toUserId: 'bob01', roomId: 'c-alice-bob01' }));
+  const [unregReply] = await once(alice, 'message');
+  assert.equal(JSON.parse(unregReply).delivered, false);
+
+  alice.send(JSON.stringify({ type: 'register', userId: 'alice01' }));
+  const [regA] = await once(alice, 'message');
+  assert.equal(JSON.parse(regA).type, 'registered');
+
+  // Offline chat gets queued
+  alice.send(JSON.stringify({ type: 'chat', toUserId: 'bob01', fromName: 'Alice', body: 'Hi Bob' }));
+  const [chatRes] = await once(alice, 'message');
+  assert.equal(JSON.parse(chatRes).queued, true);
+
+  // When Bob registers, queued message flushes
+  const bob = new WebSocket(url, { origin: 'http://localhost:8765' });
+  sockets.push(bob);
+  await once(bob, 'open');
+  const bobMsgs = [];
+  bob.on('message', (raw) => bobMsgs.push(JSON.parse(raw)));
+  bob.send(JSON.stringify({ type: 'register', userId: 'bob01' }));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(bobMsgs.some((m) => m.type === 'registered'));
+  assert.ok(bobMsgs.some((m) => m.type === 'chat' && m.fromUserId === 'alice01' && m.body === 'Hi Bob'));
+
+  // Online invite delivers incoming_call
+  alice.send(JSON.stringify({ type: 'invite', toUserId: 'bob01', fromName: 'Alice', roomId: 'c-alice01-bob01' }));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(bobMsgs.some((m) => m.type === 'incoming_call' && m.fromUserId === 'alice01' && m.roomId === 'c-alice01-bob01'));
+});

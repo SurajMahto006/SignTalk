@@ -140,7 +140,7 @@ class HttpIslRecognitionAdapter implements IslRecognitionAdapter {
         return const IslRecognitionResult(
           availability: IslRecognitionAvailability.ready,
           uncertain: true,
-          message: 'No sign detected — hold an INCLUDE-50 sign in frame.',
+          message: 'No sign detected — hold one of the 262 INCLUDE signs in frame.',
         );
       }
 

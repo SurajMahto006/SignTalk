@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/sign_talk_scope.dart';
-import '../../services/isl/isl_live_recognition.dart';
+import '../../services/isl/isl_browser_recognizer.dart';
 import '../../services/isl/text_to_sign_reference.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../theme/sign_talk_colors.dart';
@@ -27,7 +27,7 @@ class SignToTextScreen extends StatefulWidget {
 
 class _SignToTextScreenState extends State<SignToTextScreen> {
   static const _placeholder =
-      'Sign recognition is not connected. Type or paste text here to use Speak Text.';
+      'Hold an Indian Sign Language sign steady in front of the camera, or type here to use Speak Text.';
 
   final _textController = TextEditingController();
   bool _cameraActive = false;
@@ -40,8 +40,8 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
   bool _lastTextFromModel = false;
   bool _liveIslActive = false;
   Timer? _liveIslTimer;
-  bool _liveIslBusy = false;
-  final _islLive = IslLiveRecognition();
+  final _browser = createIslBrowserRecognizer();
+  bool _browserStarted = false;
 
   bool get _hasText => _textController.text.trim().isNotEmpty;
 
@@ -75,9 +75,61 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
     _liveIslTimer?.cancel();
     _liveIslTimer = null;
     _liveIslActive = false;
+    if (_browserStarted) {
+      _browser.stop();
+      _browserStarted = false;
+    }
   }
 
-  void _toggleLiveIsl(bool on) {
+  Future<String?> _ensureBrowser() async {
+    if (!_browser.isSupported) {
+      return 'This recognizer runs in Chrome.';
+    }
+    final ready = await _browser.init();
+    if (!ready) {
+      return 'The 262-word model did not load. Refresh the page and try again.';
+    }
+    if (!_browserStarted) {
+      final ok = _browser.start('signtalk-camera-preview');
+      if (!ok) {
+        return 'The camera is not ready yet. Wait a second, then try again.';
+      }
+      _browserStarted = true;
+    }
+    return null;
+  }
+
+  void _applyBrowserHit(IslBrowserHit? hit) {
+    if (!mounted || hit == null) return;
+    if (hit.isRecognized && hit.word != null) {
+      final pct = (hit.score * 100).toStringAsFixed(0);
+      final newWord = hit.word!;
+      setState(() {
+        if (_textController.text.trim().isEmpty) {
+          _textController.text = newWord;
+        } else {
+          final words = _textController.text.trim().split(RegExp(r'\s+'));
+          if (words.last.toLowerCase() != newWord.toLowerCase()) {
+            _textController.text = '${_textController.text.trim()} $newWord';
+          }
+        }
+        _lastTextFromModel = true;
+        _recognitionStatus = 'Recognized "$newWord" ($pct% confidence)';
+      });
+      return;
+    }
+    if (hit.isUncertain) {
+      setState(() => _recognitionStatus = hit.message ?? 'Sign detected with low confidence — hold steady.');
+      return;
+    }
+    if (hit.status == 'error') {
+      setState(() => _recognitionStatus = hit.message ?? 'The recognizer hit an error.');
+      return;
+    }
+    setState(() => _recognitionStatus = 'Hold one INCLUDE sign steady.');
+  }
+
+  Future<void> _toggleLiveIsl(bool on) async {
     if (on && !_cameraActive) {
       _showSnack('Start the camera first.');
       return;
@@ -88,38 +140,31 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
       setState(() {});
       return;
     }
-    if (!_islLive.isSupported) {
-      _showSnack('Live ISL needs Flutter Web (Chrome).');
+    if (!_browser.isSupported) {
+      _showSnack('Live ISL needs Chrome.');
       return;
     }
     _liveIslActive = true;
+    setState(() => _recognitionStatus = 'Loading the 262-word model…');
+    final error = await _ensureBrowser();
+    if (!mounted) return;
+    if (error != null) {
+      _liveIslActive = false;
+      setState(() => _recognitionStatus = error);
+      _showSnack(error);
+      return;
+    }
     _liveIslTimer?.cancel();
-    _liveIslTimer = Timer.periodic(const Duration(milliseconds: 900), (_) => unawaited(_liveIslTick()));
-    setState(() => _recognitionStatus = 'Live ISL — hold an INCLUDE sign steady');
-    unawaited(_liveIslTick());
+    _liveIslTimer = Timer.periodic(
+      const Duration(milliseconds: 400),
+      (_) => _liveIslTick(),
+    );
+    setState(() => _recognitionStatus = 'Hold one INCLUDE sign steady.');
   }
 
-  Future<void> _liveIslTick() async {
-    if (!_liveIslActive || _liveIslBusy || !_cameraActive) return;
-    _liveIslBusy = true;
-    final isl = SignTalkScope.of(context).islRecognition;
-    final result = await _islLive.recognizeFromVideo(
-      isl: isl,
-      videoElementId: 'signtalk-camera-preview',
-    );
-    if (!mounted) return;
-    _liveIslBusy = false;
-    if (result.isSuccess && result.label != null) {
-      setState(() {
-        _textController.text = result.label!;
-        _lastTextFromModel = true;
-        _recognitionStatus = 'Recognized (live ISL)';
-      });
-    } else if (result.uncertain) {
-      setState(() => _recognitionStatus = result.message ?? 'Detecting sign…');
-    } else if (result.message != null) {
-      setState(() => _recognitionStatus = result.message);
-    }
+  void _liveIslTick() {
+    if (!_liveIslActive || !_cameraActive || !_browserStarted) return;
+    _applyBrowserHit(_browser.consume());
   }
 
   void _clearText() {
@@ -143,6 +188,7 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
     setState(() => _cameraBusy = true);
 
     if (_cameraActive) {
+      _stopLiveIsl();
       await camera.stop();
       scope.permissionStatus.reportCamera(granted: camera.lastPermissionGranted, detail: 'Camera stopped');
       setState(() {
@@ -196,26 +242,29 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
     if (_recognitionBusy) return;
     setState(() {
       _recognitionBusy = true;
-      _recognitionStatus = 'Checking recognition service…';
+      _recognitionStatus = 'Loading the 262-word model…';
     });
-    final isl = SignTalkScope.of(context).islRecognition;
-    final clip = await _islLive.captureClip(videoElementId: 'signtalk-camera-preview');
-    final result = await isl.recognizeClip(jpegFrames: clip);
+    final error = await _ensureBrowser();
     if (!mounted) return;
-    setState(() {
-      _recognitionBusy = false;
-      _recognitionStatus = result.message ?? isl.rawAdapter.displayName;
-      _lastTextFromModel = result.isSuccess;
-      if (result.isSuccess && result.label != null) {
-        _textController.text = result.label!;
-      } else if (result.uncertain) {
-        _recognitionStatus = result.message;
-      }
-    });
-    if (result.isSuccess) {
-      _showSnack('Recognized: ${result.label}');
+    if (error != null) {
+      setState(() {
+        _recognitionBusy = false;
+        _recognitionStatus = error;
+      });
+      _showSnack(error);
+      return;
+    }
+    setState(() => _recognitionStatus = 'Hold the sign steady for two seconds.');
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    if (!mounted) return;
+    final hit = _browser.consume();
+    setState(() => _recognitionBusy = false);
+    _applyBrowserHit(hit);
+    if (hit != null && hit.isRecognized) {
+      final pct = (hit.score * 100).toStringAsFixed(0);
+      _showSnack('Recognized: ${hit.word} ($pct%)');
     } else {
-      _showSnack(_recognitionStatus ?? 'Recognition unavailable');
+      _showSnack(_recognitionStatus ?? 'No sign was confident enough. Hold it steady and try again.');
     }
   }
 
@@ -273,7 +322,6 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
   @override
   Widget build(BuildContext context) {
     final tts = SignTalkScope.of(context).textToSpeech;
-    final islAdapter = SignTalkScope.of(context).islRecognition.rawAdapter;
 
     return ListenableBuilder(
       listenable: tts,
@@ -286,7 +334,7 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
           onSettings: widget.onOpenSettings ?? () => _showSnack('Sign to Text settings are not available yet.'),
         ),
         const SizedBox(height: 8),
-        _InfoPill(status: islAdapter.displayName),
+        const _InfoPill(status: 'Live AI Active · 262 ISL Vocabulary (BiLSTM + Attention)'),
         if (_recognitionStatus != null) ...[
           const SizedBox(height: 8),
           Text(_recognitionStatus!, style: Theme.of(context).textTheme.bodySmall),
@@ -323,9 +371,9 @@ class _SignToTextScreenState extends State<SignToTextScreen> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Live ISL recognition'),
-          subtitle: const Text('Polls INCLUDE sidecar while camera is on'),
+          subtitle: const Text('Reads the camera here. No extra program.'),
           value: _liveIslActive,
-          onChanged: _cameraActive ? _toggleLiveIsl : null,
+          onChanged: _cameraActive ? (value) => unawaited(_toggleLiveIsl(value)) : null,
         ),
         const SizedBox(height: 10),
         _ControlRow(
@@ -450,15 +498,30 @@ class _InfoPill extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Text(
-          'Preview only · $status',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: SignTalkColors.secondaryText,
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: const BoxDecoration(
+                color: Color(0xFF0D9F76),
+                shape: BoxShape.circle,
               ),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                status,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: SignTalkColors.primaryText,
+                    ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -512,7 +575,7 @@ class _ViewfinderArea extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Preview only — ISL sign recognition is not implemented',
+                      'Tap Start Camera, then turn on Live ISL recognition (262 words)',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 11,

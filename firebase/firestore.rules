@@ -1,17 +1,68 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownsUser(userId) {
+      return signedIn() && (
+        request.auth.token.email == userId + '@signtalk.app'
+        || (
+          exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid
+        )
+      );
+    }
+
+    match /handles/{handle} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email is string
+        && !exists(/databases/$(database)/documents/handles/$(handle));
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email is string;
+      allow delete: if false;
+    }
+
     match /users/{userId} {
-      allow read, write: if request.auth != null
-        && request.auth.token.email == userId + '@signtalk.app';
+      allow get: if signedIn() && (
+        request.auth.token.email == userId + '@signtalk.app'
+        || resource.data.authUid == request.auth.uid
+        || resource.data.email == request.auth.token.email
+        || resource.data.phone == request.auth.token.phone_number
+      );
+      allow list: if signedIn() && (
+        resource.data.authUid == request.auth.uid
+        || resource.data.phone == request.auth.token.phone_number
+      );
+      allow create: if signedIn()
+        && userId.matches('^[a-z0-9_.]{3,32}$')
+        && request.resource.data.authUid == request.auth.uid
+        && (
+          request.resource.data.email == request.auth.token.email
+          || request.resource.data.phone == request.auth.token.phone_number
+        )
+        && (
+          !exists(/databases/$(database)/documents/handles/$(userId))
+          || get(/databases/$(database)/documents/handles/$(userId)).data.uid == request.auth.uid
+        );
+      allow update: if ownsUser(userId)
+        && request.resource.data.authUid == resource.data.authUid
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['authUid', 'createdAt']);
+      allow delete: if ownsUser(userId);
 
       match /contacts/{contactId} {
-        allow read, write: if request.auth != null
-          && request.auth.token.email == userId + '@signtalk.app';
+        allow read, write: if ownsUser(userId);
 
         match /messages/{messageId} {
-          allow read, write: if request.auth != null
-            && request.auth.token.email == userId + '@signtalk.app';
+          allow read, write: if ownsUser(userId);
         }
       }
     }

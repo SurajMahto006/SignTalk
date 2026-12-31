@@ -25,7 +25,7 @@ function freeTierConfig(settings = readConfig()) {
 }
 
 // Restrict browser access to the local app, or the deployment's own HTTPS origin.
-function allowedCaptionOrigin(origin, host) {
+function allowedCaptionOrigin(origin, host, env = process.env) {
   if (!origin || !host) return false;
   try {
     const page = new URL(origin);
@@ -33,7 +33,14 @@ function allowedCaptionOrigin(origin, host) {
     if (local(page.hostname) && local(new URL('http://' + host).hostname)) {
       return ['http:', 'https:'].includes(page.protocol);
     }
-    return page.protocol === 'https:' && page.host === host;
+    if (page.protocol === 'https:' && page.host === host) {
+      return true;
+    }
+    const extra = (env.CAPTION_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    return page.protocol === 'https:' && extra.includes(page.origin);
   } catch {
     return false;
   }

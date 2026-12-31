@@ -1,0 +1,132 @@
+{
+  "include_root": "C:\\Users\\Lenovo\\Downloads\\INCLUDE",
+  "total_imported": 625,
+  "missing_pkl": 0,
+  "validation_errors": [],
+  "per_split_counts": {
+    "legacy_include_train": 500,
+    "legacy_include_eval_only": 125
+  },
+  "per_class_counts": {
+    "2.quiet": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "99.healthy": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "94.good": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "98.sick": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "1.loud": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "3.happy": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "11.Car": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "25.Office": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "27.Park": {
+      "legacy_include_train": 18,
+      "legacy_include_eval_only": 4
+    },
+    "30.Hospital": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "19.House": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "51.GoodMorning": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "53.Goodevening": {
+      "legacy_include_train": 14,
+      "legacy_include_eval_only": 7
+    },
+    "52.Goodafternoon": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 6
+    },
+    "55.Thankyou": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "49.Howareyou": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "54.Goodnight": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "56.Pleased": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "48.Hello": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "61.Father": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "65.Woman": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "60.Mother": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "77.Boy": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "81.Friend": {
+      "legacy_include_train": 16,
+      "legacy_include_eval_only": 4
+    },
+    "43.she": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "41.you": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "40.I": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "45.we": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "47.they": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    },
+    "42.he": {
+      "legacy_include_train": 17,
+      "legacy_include_eval_only": 4
+    }
+  }
+}

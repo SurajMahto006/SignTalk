@@ -197,7 +197,7 @@ class _LearnIslScreenState extends State<LearnIslScreen> {
                       const Padding(
                         padding: EdgeInsets.only(top: 8, bottom: 8),
                         child: Text(
-                          'Other words',
+                          'INCLUDE words the recognizer knows',
                           style: TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),

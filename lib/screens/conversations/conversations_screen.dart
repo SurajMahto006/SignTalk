@@ -7,6 +7,7 @@ import '../../services/auth/auth_service.dart';
 import '../../services/communication/chat_time.dart';
 import '../../services/contacts/contact_item.dart';
 import '../../services/isl/text_to_sign_reference.dart';
+import '../../services/webrtc/call_presence.dart';
 import '../../services/speech/speech_recognition_service.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../theme/sign_talk_colors.dart';
@@ -20,12 +21,14 @@ class ChatMessage {
     required this.kind,
     required this.body,
     required this.timeLabel,
+    this.fromMe = true,
     this.showDelivered = false,
   });
 
   final ChatMessageKind kind;
   final String body;
   final String timeLabel;
+  final bool fromMe;
   final bool showDelivered;
 }
 
@@ -35,11 +38,15 @@ class ConversationsScreen extends StatefulWidget {
     required this.contactName,
     required this.onOpenVideoCall,
     required this.onBack,
+    required this.presence,
+    this.onOpenSignToText,
   });
 
   final String contactName;
   final VoidCallback onOpenVideoCall;
   final VoidCallback onBack;
+  final CallPresence presence;
+  final VoidCallback? onOpenSignToText;
 
   @override
   State<ConversationsScreen> createState() => _ConversationsScreenState();
@@ -201,14 +208,43 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     _pendingRecognizedSign = false;
 
     final ownerId = _ownerId;
-    unawaited(scope.conversations.append(
-      ownerId: ownerId, contactName: widget.contactName, kind: kind.name,
-      body: text, createdAt: DateTime.now(),
-    ));
     setState(() {
       _inputController.clear();
       _translateHint = null;
     });
+    final me = scope.authService.currentUser;
+    var targetPeerId = widget.contactName;
+    try {
+      final saved = SignTalkScope.contactsOf(context).savedContacts;
+      final clean = widget.contactName.replaceAll('@', '').toLowerCase().trim();
+      for (final c in saved) {
+        if (c.name.toLowerCase().trim() == clean ||
+            c.username.toLowerCase().trim() == clean) {
+          targetPeerId = c.username;
+          break;
+        }
+      }
+    } catch (_) {}
+    await scope.conversations.append(
+      ownerId: ownerId,
+      contactName: widget.contactName,
+      kind: kind.name,
+      body: text,
+      createdAt: DateTime.now(),
+      fromMe: true,
+    );
+    final sent = await widget.presence.sendChat(
+      toUserId: targetPeerId,
+      fromName: (me?.name.trim().isNotEmpty ?? false)
+          ? me!.name.trim()
+          : (me?.userId ?? 'Someone'),
+      body: text,
+    );
+    if (mounted && !sent.delivered && sent.queued) {
+      _showSnack('${widget.contactName} will see this when they open SignTalk.');
+    } else if (mounted && !sent.delivered) {
+      _showSnack('Saved on this phone. The message could not be sent.');
+    }
     await scope.activityLogs.addChat(
       ownerId: ownerId,
       contactName: widget.contactName,
@@ -401,7 +437,10 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                         padding: const EdgeInsets.only(bottom: 12),
                         child: _MessageBubble(
                           message: ChatMessage(
-                            body: saved.body, kind: kind, timeLabel: _formatTime(date),
+                            body: saved.body,
+                            kind: kind,
+                            timeLabel: _formatTime(date),
+                            fromMe: saved.fromMe,
                             showDelivered: kind == ChatMessageKind.recognizedSign,
                           ),
                           onSpeak: () => unawaited(_speakMessage(saved.body)),
@@ -497,7 +536,7 @@ class _ConversationsHeader extends StatelessWidget {
         children: [
           _HeaderIconButton(
             icon: Icons.arrow_back_ios_new,
-            tooltip: 'Back to Home',
+            tooltip: 'Back to chats',
             onPressed: onBack,
           ),
           const SizedBox(width: 10),
@@ -769,7 +808,7 @@ class _MessageBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return switch (message.kind) {
+    final bubble = switch (message.kind) {
       ChatMessageKind.typed => _TypedBubble(message: message, onSpeak: onSpeak),
       ChatMessageKind.recognizedSign => _SignBubble(message: message),
       ChatMessageKind.spoken => _SpokenBubble(
@@ -777,6 +816,15 @@ class _MessageBubble extends StatelessWidget {
         onSpeak: onSpeak,
       ),
     };
+    return Align(
+      alignment: message.fromMe ? Alignment.centerRight : Alignment.centerLeft,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.78,
+        ),
+        child: bubble,
+      ),
+    );
   }
 }
 
@@ -794,9 +842,9 @@ class _TypedBubble extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'You (Typed Text)',
-            style: TextStyle(
+          Text(
+            message.fromMe ? 'You (Typed Text)' : 'Partner (Typed Text)',
+            style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w500,
               color: SignTalkColors.secondaryText,

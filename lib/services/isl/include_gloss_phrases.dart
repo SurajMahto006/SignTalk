@@ -6,11 +6,6 @@ abstract final class IncludeGlossPhrases {
     'hello': 'Hello',
     'thankyou': 'Thank you',
     'thanks': 'Thank you',
-    'yes': 'Yes',
-    'no': 'No',
-    'help': 'Help',
-    'please': 'Please',
-    'sorry': 'Sorry',
     'good': 'Good',
     'morning': 'Morning',
     'goodmorning': 'Good morning',
@@ -18,9 +13,6 @@ abstract final class IncludeGlossPhrases {
     'goodevening': 'Good evening',
     'goodnight': 'Good night',
     'friend': 'Friend',
-    'water': 'Water',
-    'food': 'Food',
-    'stop': 'Stop',
   };
 
   static String glossToReadable(String gloss) {
@@ -59,14 +51,8 @@ abstract final class IncludeGlossPhrases {
       'hello|friend': 'Hello, friend.',
       'hello|thankyou': 'Hello, thank you.',
       'thankyou|friend': 'Thank you, friend.',
-      'help|water': 'I need water.',
-      'help|food': 'I need food.',
-      'help|please': 'Help, please.',
       'good|morning': 'Good morning.',
       'goodmorning|friend': 'Good morning, friend.',
-      'yes|please': 'Yes, please.',
-      'no|thankyou': 'No, thank you.',
-      'sorry|help': 'Sorry, I need help.',
     };
     if (patterns.containsKey(joined)) return patterns[joined]!;
 

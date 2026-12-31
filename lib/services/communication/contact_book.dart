@@ -88,6 +88,25 @@ class ContactBook extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> syncFromCloud(String ownerId) async {
+    final owner = ownerId.trim().toLowerCase();
+    if (owner.isEmpty || owner == 'demo' || owner == 'demo_user') return;
+    final remote = await CloudDatabase.instance.loadContacts(owner);
+    if (remote.isEmpty) return;
+    final list = List<String>.from(contactsFor(owner));
+    var changed = false;
+    for (final name in remote) {
+      if (!list.any((item) => item.toLowerCase() == name.toLowerCase())) {
+        list.add(name);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _byOwner[owner] = list;
+    await _persist();
+    notifyListeners();
+  }
+
   static List<String> matching(List<String> names, String query) {
     final needle = query.trim().toLowerCase();
     if (needle.isEmpty) return List<String>.from(names);
@@ -163,9 +182,9 @@ class ContactBook extends ChangeNotifier {
   static String? _validate(String name) {
     if (name.isEmpty) return 'Enter a name.';
     if (name.length > 40) return 'Use a shorter name.';
-    final valid = RegExp(r"^[A-Za-z0-9][A-Za-z0-9 .'-]*$");
+    final valid = RegExp(r"^[A-Za-z0-9][A-Za-z0-9 .'_-]*$");
     if (!valid.hasMatch(name)) {
-      return 'Use letters, numbers, spaces, apostrophes, or dots.';
+      return 'Use letters, numbers, spaces, dots, or underscores.';
     }
     return null;
   }

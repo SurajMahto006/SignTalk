@@ -21,5 +21,6 @@ test('caption requests must originate from local development or the same HTTPS h
   assert.ok(!allowedCaptionOrigin('http://demo.example','demo.example'));
   assert.ok(!allowedCaptionOrigin('https://unrelated.example','127.0.0.1:8765'));
   assert.ok(!allowedCaptionOrigin('https://unrelated.example','demo.example'));
+  assert.ok(allowedCaptionOrigin('https://app.signtalk.web.app','signal.railway.app', { CAPTION_ALLOWED_ORIGINS: 'https://app.signtalk.web.app' }));
   assert.ok(!allowedCaptionOrigin(null,'127.0.0.1:8765'));
 });

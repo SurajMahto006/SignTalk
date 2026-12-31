@@ -1,7 +1,10 @@
+import 'include_word_list.dart';
+
 /// Turns typed English into an ordered sign plan.
 ///
-/// Movement notes exist only for a few words. Other INCLUDE-50 words are
-/// named, but this prototype does not include sign videos.
+/// Known words are the 262 INCLUDE glosses in [IncludeWordList].
+/// Letter and number videos live separately in the Learn catalog.
+
 class SignPlanStep {
   const SignPlanStep({
     required this.label,
@@ -17,74 +20,20 @@ class SignPlanStep {
 class TextToSignReference {
   static const String limitationMessage =
       'Letter and number sign videos are on Learn ISL. '
-      'Follow other words in order. Fingerspell any word that is not a known sign.';
+      'The word list below is the 262 INCLUDE glosses this recognizer scores. '
+      'Any other word is fingerspelled.';
 
   static const Map<String, String> movementNotes = {
     'hello': 'Greeting sign — open hand salute near forehead.',
     'thankyou': 'Flat hand from chin forward.',
     'good': 'Touch fingers to lips, hand down.',
-    'goodmorning': 'Use the separate signs for good and morning.',
+    'goodmorning': 'INCLUDE gloss GoodMorning.',
   };
 
-  /// INCLUDE-50 glosses, plus the one-word greeting used in the composer.
-  static const Set<String> knownGlosses = {
-    'hello',
-    'thankyou',
-    'yes',
-    'no',
-    'please',
-    'sorry',
-    'help',
-    'good',
-    'morning',
-    'goodmorning',
-    'friend',
-    'teacher',
-    'student',
-    'water',
-    'food',
-    'home',
-    'work',
-    'time',
-    'today',
-    'tomorrow',
-    'yesterday',
-    'mother',
-    'father',
-    'boy',
-    'girl',
-    'man',
-    'woman',
-    'happy',
-    'sad',
-    'angry',
-    'tired',
-    'hungry',
-    'hot',
-    'cold',
-    'big',
-    'small',
-    'colour',
-    'red',
-    'blue',
-    'green',
-    'one',
-    'two',
-    'three',
-    'four',
-    'five',
-    'what',
-    'where',
-    'when',
-    'who',
-    'why',
-    'how',
-  };
+  static final Set<String> knownGlosses = IncludeWordList.displayByKey.keys.toSet();
 
   static const Map<String, String> aliases = {
     'thanks': 'thankyou',
-    'ok': 'yes',
-    'okay': 'yes',
     'color': 'colour',
   };
 
@@ -133,9 +82,9 @@ class TextToSignReference {
       if (knownGlosses.contains(gloss)) {
         steps.add(
           SignPlanStep(
-            label: gloss.toUpperCase(),
+            label: IncludeWordList.displayByKey[gloss] ?? gloss,
             detail: movementNotes[gloss] ??
-                'Known INCLUDE word. Sign video is not in the app yet.',
+                'INCLUDE word in the 262-class recognizer. No sign video in the app yet.',
             known: true,
           ),
         );

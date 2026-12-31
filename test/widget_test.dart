@@ -24,7 +24,7 @@ void main() {
     await tester.tap(find.text('Fill Demo Account (@demo_user)'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Sign In to SignTalk'));
+    await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
     // 3. User is authenticated and enters main shell

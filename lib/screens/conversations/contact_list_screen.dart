@@ -42,7 +42,7 @@ class _ContactListScreenState extends State<ContactListScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Conversations',
+                      'Chats',
                       style: TextStyle(
                         fontSize: 24,
                         height: 1.1,
@@ -53,7 +53,7 @@ class _ContactListScreenState extends State<ContactListScreen> {
                     ),
                     SizedBox(height: 4),
                     Text(
-                      'Choose a person, or add someone new.',
+                      'Open a chat, then tap video to call.',
                       style: TextStyle(
                         fontSize: 14,
                         color: SignTalkColors.secondaryText,
@@ -200,12 +200,14 @@ class _ContactListScreenState extends State<ContactListScreen> {
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Add a contact'),
+        title: const Text('Add a person'),
         content: TextField(
           controller: controller,
           autofocus: true,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(hintText: 'Name'),
+          decoration: const InputDecoration(
+            hintText: 'Their SignTalk username',
+            helperText: 'Use the same username they sign in with.',
+          ),
           onSubmitted: (value) => Navigator.pop(context, value),
         ),
         actions: [

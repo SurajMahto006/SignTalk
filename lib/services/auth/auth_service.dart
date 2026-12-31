@@ -267,52 +267,50 @@ class AuthService extends ChangeNotifier {
     return _startSession(newUser, password);
   }
 
-  /// Authenticates using Google Sign-In or creates a new Google-linked profile.
-  Future<AuthResult> signInWithGoogle({
-    String? email,
-    String? name,
-    String? role,
-    String? photoUrl,
+  /// Opens the real Google account chooser. A profile is saved on first use.
+  Future<AuthResult> signInWithGoogle({String role = 'Normal person'}) async {
+    final cloud = await CloudDatabase.instance.signInWithGoogle(role: role);
+    if (!cloud.success || cloud.user == null) {
+      return AuthResult(success: false, message: cloud.message);
+    }
+    return _startSession(cloud.user!, 'google-signin');
+  }
+
+  Future<AuthResult> sendPasswordReset(String identifier) async {
+    final cloud = await CloudDatabase.instance.sendPasswordReset(identifier);
+    return AuthResult(success: cloud.success, message: cloud.message);
+  }
+
+  Future<AuthResult> sendPhoneCode(String phone) async {
+    final cloud = await CloudDatabase.instance.sendPhoneCode(phone);
+    return AuthResult(success: cloud.success, message: cloud.message);
+  }
+
+  Future<AuthResult> confirmPhoneCode(String code) async {
+    final cloud = await CloudDatabase.instance.confirmPhoneCode(code);
+    if (!cloud.success) {
+      return AuthResult(success: false, message: cloud.message);
+    }
+    if (cloud.user == null) {
+      return AuthResult(success: true, message: cloud.message);
+    }
+    return _startSession(cloud.user!, 'phone-signin');
+  }
+
+  Future<AuthResult> finishPhoneAccount({
+    required String userId,
+    required String name,
+    required String role,
   }) async {
-    final googleEmail = (email ?? 'surajmahto01062005@gmail.com').trim().toLowerCase();
-    final googleName = (name ?? 'Suraj Mahto').trim();
-    final chosenRole = (role ?? 'Normal person').trim();
-
-    // Derive a clean, valid username from email or name
-    String baseId = googleEmail.split('@').first.replaceAll(RegExp(r'[^a-z0-9_.]'), '');
-    if (baseId.length < 3) baseId = 'user_${baseId.padRight(3, '0')}';
-
-    // Check if user with this email or username already exists
-    AuthUser? existingUser;
-    for (final u in _usersByUserId.values) {
-      if (u.email.toLowerCase() == googleEmail || u.userId.toLowerCase() == baseId) {
-        existingUser = u;
-        break;
-      }
-    }
-
-    if (existingUser != null) {
-      return _startSession(existingUser, 'google_oauth_token');
-    }
-
-    // If not existing, create new user
-    String userId = baseId;
-    int counter = 1;
-    while (_usersByUserId.containsKey(userId)) {
-      userId = '${baseId}_$counter';
-      counter++;
-    }
-
-    final newUser = AuthUser(
-      id: 'usr_g_${DateTime.now().millisecondsSinceEpoch}',
+    final cloud = await CloudDatabase.instance.saveSignedInProfile(
       userId: userId,
-      name: googleName,
-      email: googleEmail,
-      role: chosenRole,
-      createdAt: DateTime.now(),
+      name: name,
+      role: role,
     );
-
-    return _startSession(newUser, 'google_oauth_token');
+    if (!cloud.success || cloud.user == null) {
+      return AuthResult(success: false, message: cloud.message);
+    }
+    return _startSession(cloud.user!, 'phone-signin');
   }
 
   /// Authenticates an existing user via their unique User ID and password.
@@ -337,11 +335,7 @@ class AuthService extends ChangeNotifier {
       if (cloud.success && cloud.user != null) {
         return _startSession(cloud.user!, password);
       }
-      final stored = _passwordsByUserId[cleanedUserId];
-      final localMatches =
-          stored != null &&
-          _passwordMatches(cleanedUserId, stored, password);
-      if (!cloud.unavailable && !localMatches) {
+      if (!cloud.unavailable) {
         return AuthResult(success: false, message: cloud.message);
       }
     }

@@ -27,7 +27,7 @@ void main() {
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Sign In to SignTalk'));
+      await tester.tap(find.text('Sign in'));
       await tester.pumpAndSettle();
 
       // 1. Verify Home screen buttons
@@ -49,16 +49,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Start a Conversation'), findsOneWidget);
 
-      // 4. Tap "Start a Conversation" -> opens Conversations screen
+      // 4. Tap "Start a Conversation" -> opens Chats screen
       await tester.ensureVisible(find.text('Start a Conversation'));
       await tester.tap(find.text('Start a Conversation'));
       await tester.pumpAndSettle();
-      expect(find.text('Conversations'), findsWidgets);
+      expect(find.text('Chats'), findsWidgets);
 
-      // 5. Test Conversations Back Button -> returns to Home
-      final backBtn = find.byTooltip('Back to Home');
-      expect(backBtn, findsOneWidget);
-      await tester.tap(backBtn);
+      // 5. Test Contacts / Chats Back Button -> returns to Home via Home nav
+      await tester.tap(find.text('Home'));
       await tester.pumpAndSettle();
       expect(find.text('Start a Conversation'), findsOneWidget);
 
@@ -72,7 +70,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Your activity will appear here'), findsOneWidget);
 
-      await tester.tap(find.text('Conversations'));
+      await tester.tap(find.text('Chats'));
       await tester.pumpAndSettle();
       expect(find.text('Demo contact'), findsOneWidget);
 
@@ -81,14 +79,16 @@ void main() {
       expect(find.text('Accessibility'), findsOneWidget);
 
       // Verify the chat screen uses persistent history after navigation.
-      await tester.tap(find.text('Conversations'));
+      await tester.tap(find.text('Chats'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Demo contact'));
       await tester.pumpAndSettle();
       await tester.tap(find.textContaining('Say Hello'));
       await tester.pumpAndSettle();
       const greeting = 'Hello! I am using SignTalk to communicate.';
-      await tester.tap(find.byTooltip('Back to Home'));
+      await tester.tap(find.byTooltip('Back to chats'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Conversations'));
+      await tester.tap(find.text('Demo contact'));
       await tester.pumpAndSettle();
       expect(find.text(greeting), findsOneWidget);
       expect(find.text('Today'), findsOneWidget);
@@ -97,13 +97,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Clear conversation messages'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Back to Home'));
+      await tester.tap(find.byTooltip('Back to chats'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Start a Conversation'));
-      await tester.tap(find.text('Start a Conversation'));
+      await tester.tap(find.text('Demo contact'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Say Hello'), findsOneWidget);
       expect(find.text(greeting), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
     },
   );
 }

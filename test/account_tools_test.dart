@@ -138,6 +138,6 @@ void main() {
       TextToSignReference.learnSteps(),
       'forehead',
     );
-    expect(found.map((step) => step.label), contains('HELLO'));
+    expect(found.map((step) => step.label), contains('Hello'));
   });
 }

@@ -896,6 +896,21 @@ class WebRtcCallService extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool sendSpeechCaption(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || !_signalingJoined || _participantId == null) {
+      return false;
+    }
+    final clipped =
+        trimmed.length > 240 ? trimmed.substring(trimmed.length - 240) : trimmed;
+    _send({
+      'type': 'speech_caption',
+      'from': _participantId,
+      'text': clipped,
+    });
+    return true;
+  }
+
   void _handleSpeechCaption(Map<String, dynamic> msg) {
     if (!canCaption) return;
     final local = msg['local'] == true;

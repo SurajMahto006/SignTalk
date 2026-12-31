@@ -139,7 +139,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _showInfo(
                     context,
                     'Sign language',
-                    'ISL recognition is not available in this build. This label shows the planned default only.',
+                    'ISL (Indian Sign Language) active via the 262-word browser BiLSTM recognizer on Chrome, plus 172 fingerspelling clips in Learn ISL.',
                   ),
                 ),
                 _ChevronRow(
@@ -205,7 +205,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _showInfo(
                     context,
                     'Privacy Policy',
-                    'SignTalk saves your unique User ID and UI preferences locally in browser storage. Conversation messages and captions stay in memory until you refresh.',
+                    'SignTalk stores your User ID, UI preferences, contacts, and conversation history locally in browser storage, and syncs them with Firebase Firestore when you sign in online. Speech recognition and optional Gemini live captions send microphone audio to Google/browser transcription services only while active.',
                   ),
                 ),
                 _ChevronRow(
@@ -226,7 +226,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _showInfo(
                     context,
                     'About SignTalk',
-                    'SignTalk web app — ISL-assisted communication UI with real browser speech and camera where supported. Sign recognition remains future work.',
+                    'SignTalk web app — bidirectional ISL communication with 262-word browser BiLSTM sign recognition, WebRTC video calls, Web Speech captions, and TTS.',
                   ),
                 ),
               ],
