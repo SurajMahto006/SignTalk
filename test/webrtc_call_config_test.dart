@@ -31,12 +31,21 @@ void main() {
     );
   });
 
-  test('paired public demo app host uses centralized WSS signaling URL', () {
+  test('centralized quick tunnel defaults are cleared unless configured', () {
     final url = WebRtcCallConfig.signalingUrlForContext(
       scheme: 'https',
       host: 'highway-advisor-starts-provinces.trycloudflare.com',
     );
-    expect(url, 'wss://dear-tariff-tulsa-midi.trycloudflare.com');
+    expect(url, isEmpty);
+  });
+
+  test('explicit override sets signaling URL for quick tunnel hosts', () {
+    final url = WebRtcCallConfig.signalingUrlForContext(
+      scheme: 'https',
+      host: 'concrete-folks-sql-combine.trycloudflare.com',
+      override: 'wss://signal.example.com',
+    );
+    expect(url, 'wss://signal.example.com');
   });
 
   test('LAN http host still uses ws on same host', () {

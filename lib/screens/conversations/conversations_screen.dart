@@ -39,11 +39,13 @@ class ConversationsScreen extends StatefulWidget {
     required this.onOpenVideoCall,
     required this.onBack,
     required this.presence,
+    this.onOpenAudioCall,
     this.onOpenSignToText,
   });
 
   final String contactName;
   final VoidCallback onOpenVideoCall;
+  final VoidCallback? onOpenAudioCall;
   final VoidCallback onBack;
   final CallPresence presence;
   final VoidCallback? onOpenSignToText;
@@ -393,6 +395,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
         _ConversationsHeader(
           contactName: widget.contactName,
           onBack: widget.onBack,
+          onAudioCall: widget.onOpenAudioCall ?? widget.onOpenVideoCall,
           onVideoCall: widget.onOpenVideoCall,
           onMore: _showMoreOptions,
         ),
@@ -504,12 +507,14 @@ class _ConversationsHeader extends StatelessWidget {
   const _ConversationsHeader({
     required this.contactName,
     required this.onBack,
+    required this.onAudioCall,
     required this.onVideoCall,
     required this.onMore,
   });
 
   final String contactName;
   final VoidCallback onBack;
+  final VoidCallback onAudioCall;
   final VoidCallback onVideoCall;
   final VoidCallback onMore;
 
@@ -629,26 +634,7 @@ class _ConversationsHeader extends StatelessWidget {
           _HeaderIconButton(
             icon: Icons.phone_in_talk_rounded,
             tooltip: 'Audio call $contactName',
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Row(
-                    children: [
-                      const Icon(Icons.phone_in_talk, color: Colors.white, size: 20),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Calling $contactName ($displayHandle)... Ringing...',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                  ),
-                  backgroundColor: SignTalkColors.primaryBlue,
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-            },
+            onPressed: onAudioCall,
           ),
           const SizedBox(width: 8),
           _HeaderIconButton(
@@ -810,7 +796,8 @@ class _MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final bubble = switch (message.kind) {
       ChatMessageKind.typed => _TypedBubble(message: message, onSpeak: onSpeak),
-      ChatMessageKind.recognizedSign => _SignBubble(message: message),
+      ChatMessageKind.recognizedSign =>
+        _SignBubble(message: message, onSpeak: onSpeak),
       ChatMessageKind.spoken => _SpokenBubble(
         message: message,
         onSpeak: onSpeak,
@@ -886,9 +873,10 @@ class _TypedBubble extends StatelessWidget {
 }
 
 class _SignBubble extends StatelessWidget {
-  const _SignBubble({required this.message});
+  const _SignBubble({required this.message, required this.onSpeak});
 
   final ChatMessage message;
+  final VoidCallback onSpeak;
 
   @override
   Widget build(BuildContext context) {
@@ -954,6 +942,14 @@ class _SignBubble extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              IconButton(
+                onPressed: onSpeak,
+                icon: const Icon(Icons.volume_up_outlined, size: 18),
+                color: SignTalkColors.primaryBlue,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                tooltip: 'Speak message',
+              ),
               Text(
                 message.timeLabel,
                 style: const TextStyle(

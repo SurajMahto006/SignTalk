@@ -42,6 +42,14 @@ class WebRtcCallService extends ChangeNotifier {
   int _signalingGeneration = 0;
   bool _signalingJoined = false;
   bool _mediaRequestInFlight = false;
+  bool _videoEnabled = true;
+  String? _lastSignalingUrl;
+  int _reconnectAttempts = 0;
+  int _iceRestartAttempts = 0;
+  Timer? _reconnectTimer;
+  Timer? _iceRestartTimer;
+  static const _maxSignalingReconnects = 2;
+  static const _maxIceRestarts = 2;
 
   final IceCandidateBuffer _iceBuffer = IceCandidateBuffer();
   Future<void> _signalingChain = Future<void>.value();
@@ -284,6 +292,7 @@ class WebRtcCallService extends ChangeNotifier {
     required String signalingUrl,
     required String roomId,
     required bool asHost,
+    bool videoEnabled = true,
   }) async {
     if (_mediaRequestInFlight) return;
     await hangUp(notify: false);
@@ -296,7 +305,11 @@ class WebRtcCallService extends ChangeNotifier {
     }
     _participantId = _newParticipantId();
     _isHost = asHost;
+    _videoEnabled = videoEnabled;
+    cameraEnabled = videoEnabled;
     _signalingJoined = false;
+    _reconnectAttempts = 0;
+    _iceRestartAttempts = 0;
     errorMessage = null;
     mediaAccessDetail = null;
     statusMessage = 'Connecting to signaling…';
@@ -308,16 +321,17 @@ class WebRtcCallService extends ChangeNotifier {
     final trimmedUrl = signalingUrl.trim();
     if (trimmedUrl.isEmpty) {
       _failSignaling(
-        'Signaling WebSocket URL is empty. For Cloudflare demos, open the public app URL or set SIGNALING_URL / sign_talk_public_demo_config.dart.',
+        'Signaling WebSocket URL is empty. Configure SIGNALING_URL or deploy with same-origin signaling.',
       );
       return;
     }
+    _lastSignalingUrl = trimmedUrl;
 
     final token = await _tokenProvider();
     if (session != _signalingGeneration) return;
     if (token == null || token.trim().isEmpty) {
       _failSignaling(
-        'Sign in with a verified email, Google, or phone account to make video calls.',
+        'Sign in with a verified email, Google, or phone account to make calls.',
       );
       return;
     }
@@ -335,40 +349,14 @@ class WebRtcCallService extends ChangeNotifier {
         if (session != _signalingGeneration) return;
         _failSignaling(
           'Signaling unreachable at $uri. '
-          'Check server, Wi‑Fi, and Windows Firewall (TCP ${uri.port}). Error: $e',
+          'Check server, Wi‑Fi, and firewall. Error: $e',
         );
         return;
       }
       if (session != _signalingGeneration) return;
       _logSignaling('websocket open');
 
-      _signalSub = _channel!.stream.listen(
-        _onSignalMessage,
-        onError: (Object e) {
-          if (session != _signalingGeneration) return;
-          _failSignaling('Signaling error: $e');
-        },
-        onDone: () {
-          if (session != _signalingGeneration) return;
-          if (connectionState == CallConnectionState.ended) return;
-          signalingState = CallSignalingState.disconnected;
-          final detail = _formatCloseDetail(
-            _channel?.closeCode,
-            _channel?.closeReason,
-          );
-          if (!_signalingJoined) {
-            _failSignaling(
-              'Signaling closed before joining$detail. '
-              'Use your PC LAN IP in the signaling URL on the phone.',
-            );
-          } else {
-            statusMessage =
-                'Signaling disconnected$detail — you can leave and rejoin.';
-            mediaPathState = CallMediaPathState.reconnecting;
-            notifyListeners();
-          }
-        },
-      );
+      _attachSignalStream(session);
 
       try {
         mediaPathState = CallMediaPathState.preparingLocalMedia;
@@ -394,6 +382,93 @@ class WebRtcCallService extends ChangeNotifier {
     } catch (e) {
       if (session != _signalingGeneration) return;
       _failSignaling('Could not connect signaling: $e');
+    }
+  }
+
+  void _attachSignalStream(int session) {
+    unawaited(_signalSub?.cancel());
+    _signalSub = _channel!.stream.listen(
+      _onSignalMessage,
+      onError: (Object e) {
+        if (session != _signalingGeneration) return;
+        if (_signalingJoined && _reconnectAttempts < _maxSignalingReconnects) {
+          _scheduleSignalingReconnect(session);
+        } else {
+          _failSignaling('Signaling error: $e');
+        }
+      },
+      onDone: () {
+        if (session != _signalingGeneration) return;
+        if (connectionState == CallConnectionState.ended) return;
+        signalingState = CallSignalingState.disconnected;
+        final detail = _formatCloseDetail(
+          _channel?.closeCode,
+          _channel?.closeReason,
+        );
+        if (!_signalingJoined) {
+          _failSignaling(
+            'Signaling closed before joining$detail.',
+          );
+        } else if (_reconnectAttempts < _maxSignalingReconnects &&
+            _channel?.closeCode != 4001) {
+          _scheduleSignalingReconnect(session);
+        } else {
+          _failSignaling(
+            'Signaling disconnected$detail — please leave and rejoin.',
+          );
+        }
+      },
+    );
+  }
+
+  void _scheduleSignalingReconnect(int session) {
+    if (_reconnectTimer?.isActive ?? false) return;
+    _reconnectAttempts += 1;
+    final delay = Duration(seconds: _reconnectAttempts);
+    statusMessage =
+        'Signaling interrupted — reconnecting ($_reconnectAttempts/$_maxSignalingReconnects)…';
+    signalingState = CallSignalingState.connecting;
+    if (connectionState != CallConnectionState.failed) {
+      mediaPathState = CallMediaPathState.reconnecting;
+    }
+    notifyListeners();
+    _reconnectTimer = Timer(delay, () => unawaited(_reconnectSignaling(session)));
+  }
+
+  Future<void> _reconnectSignaling(int session) async {
+    if (session != _signalingGeneration ||
+        connectionState == CallConnectionState.ended ||
+        _lastSignalingUrl == null ||
+        _roomId == null ||
+        _participantId == null) {
+      return;
+    }
+    final token = await _tokenProvider();
+    if (session != _signalingGeneration || token == null || token.trim().isEmpty) {
+      _failSignaling('Signaling authentication expired. Please rejoin the call.');
+      return;
+    }
+    try {
+      await _signalSub?.cancel();
+      await _channel?.sink.close();
+      _channel = WebSocketChannel.connect(Uri.parse(_lastSignalingUrl!));
+      await _channel!.ready;
+      if (session != _signalingGeneration) return;
+      _attachSignalStream(session);
+      _send({'type': 'auth', 'token': token.trim()});
+      _send({
+        'type': 'join',
+        'room': _roomId,
+        'participantId': _participantId,
+        'role': 'auto',
+      });
+    } catch (e) {
+      if (session != _signalingGeneration) return;
+      if (_reconnectAttempts < _maxSignalingReconnects) {
+        _scheduleSignalingReconnect(session);
+      } else {
+        _failSignaling('Could not reconnect signaling: $e');
+      }
     }
   }
 
@@ -478,11 +553,13 @@ class WebRtcCallService extends ChangeNotifier {
     try {
       final stream = await navigator.mediaDevices.getUserMedia({
         'audio': true,
-        'video': {
-          'facingMode': 'user',
-          'width': {'ideal': 640},
-          'height': {'ideal': 480},
-        },
+        'video': _videoEnabled
+            ? {
+                'facingMode': 'user',
+                'width': {'ideal': 640},
+                'height': {'ideal': 480},
+              }
+            : false,
       });
       _localStream = stream;
       _refreshLocalTrackFlags();
@@ -560,11 +637,14 @@ class WebRtcCallService extends ChangeNotifier {
       switch (state) {
         case RTCIceConnectionState.RTCIceConnectionStateConnected:
         case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+          _iceRestartAttempts = 0;
+          _iceRestartTimer?.cancel();
           _maybeMarkConnected('ICE $state');
         case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
           mediaPathState = CallMediaPathState.reconnecting;
           statusMessage = 'Connection interrupted — attempting recovery…';
           notifyListeners();
+          _scheduleIceRestart();
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
           _failMedia(
             'ICE connection failed — try same Wi‑Fi or configure TURN.',
@@ -669,6 +749,48 @@ class WebRtcCallService extends ChangeNotifier {
       _send({'type': 'offer', 'sdp': offer.toMap(), 'from': _participantId});
       statusMessage = 'Offer sent — waiting for answer…';
       notifyListeners();
+    } finally {
+      _makingOffer = false;
+    }
+  }
+
+  void _scheduleIceRestart() {
+    if (_iceRestartTimer?.isActive ?? false) return;
+    if (!_isHost || !_signalingJoined || _iceRestartAttempts >= _maxIceRestarts) {
+      return;
+    }
+    final session = _signalingGeneration;
+    _iceRestartTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (session != _signalingGeneration) return;
+      if (_peerConnection == null ||
+          connectionState == CallConnectionState.ended ||
+          mediaPathState == CallMediaPathState.connected) {
+        return;
+      }
+      unawaited(_attemptIceRestart(session));
+    });
+  }
+
+  Future<void> _attemptIceRestart(int session) async {
+    if (session != _signalingGeneration ||
+        _peerConnection == null ||
+        _makingOffer ||
+        !_signalingJoined ||
+        _iceRestartAttempts >= _maxIceRestarts) {
+      return;
+    }
+    _iceRestartAttempts += 1;
+    _makingOffer = true;
+    try {
+      final offer = await _peerConnection!.createOffer({'iceRestart': true});
+      await _peerConnection!.setLocalDescription(offer);
+      _logMedia('ICE restart offer #$_iceRestartAttempts');
+      _send({'type': 'offer', 'sdp': offer.toMap(), 'from': _participantId});
+      statusMessage =
+          'Recovering connection (attempt $_iceRestartAttempts/$_maxIceRestarts)…';
+      notifyListeners();
+    } catch (e) {
+      _logMedia('ICE restart failed: $e');
     } finally {
       _makingOffer = false;
     }
@@ -782,6 +904,7 @@ class WebRtcCallService extends ChangeNotifier {
       switch (type) {
         case 'joined':
           _signalingJoined = true;
+          _reconnectAttempts = 0;
           signalingState = CallSignalingState.joined;
           peersInRoom = (msg['peers'] as num?)?.toInt() ?? 0;
           final assignedRole = msg['role']?.toString();
@@ -1017,6 +1140,13 @@ class WebRtcCallService extends ChangeNotifier {
     stopSharing(notify: false);
     _signalingGeneration++;
     _signalingJoined = false;
+    _reconnectAttempts = 0;
+    _iceRestartAttempts = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _iceRestartTimer?.cancel();
+    _iceRestartTimer = null;
+    _videoEnabled = true;
     _signalingChain = Future<void>.value();
     _clearNegotiationTimeout();
     _iceBuffer.reset();

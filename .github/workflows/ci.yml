@@ -1,0 +1,38 @@
+name: SignTalk CI
+
+on:
+  push:
+    branches: [main, 'integration/**', 'security/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  signaling-and-js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install signaling dependencies
+        run: npm --prefix tools/signaling-server ci
+      - name: Run signaling security and room tests
+        run: npm --prefix tools/signaling-server test
+      - name: Run v2 JS tests
+        run: node --test web/v2/test_v2_js.mjs
+      - name: Check baseline 262-class LSTM parity
+        run: node tools/isl-sidecar/scripts/check_lstm.mjs
+
+  flutter-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Install Flutter dependencies
+        run: flutter pub get
+      - name: Analyze Dart code
+        run: flutter analyze
+      - name: Run Flutter tests
+        run: flutter test

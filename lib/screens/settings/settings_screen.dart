@@ -4,6 +4,7 @@ import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_user.dart';
 import '../../services/permissions/device_permission_status.dart';
 import '../../theme/sign_talk_colors.dart';
+import '../../widgets/notice_sheet.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.permissionStatus});
@@ -50,25 +51,15 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                Material(
-                  color: SignTalkColors.card,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    onTap: () => _showInfo(
-                      context,
-                      'Notifications',
-                      'You are all caught up. SignTalk will show important permission and accessibility updates here.',
-                    ),
-                    customBorder: const CircleBorder(),
-                    child: const SizedBox(
-                      width: 42,
-                      height: 42,
-                      child: Icon(
-                        Icons.notifications_none_rounded,
-                        color: SignTalkColors.primaryText,
-                      ),
-                    ),
-                  ),
+                NoticeBellButton(
+                  showBadge: SignTalkScope.of(context)
+                      .notices
+                      .collect(
+                        permissions: permissionStatus,
+                        preferences: prefs,
+                        logs: SignTalkScope.of(context).activityLogs.entries,
+                      )
+                      .isNotEmpty,
                 ),
               ],
             ),

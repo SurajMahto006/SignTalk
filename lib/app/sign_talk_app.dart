@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../screens/auth/auth_screen.dart';
@@ -104,9 +106,11 @@ class _SignTalkAppState extends State<SignTalkApp> {
             theme: SignTalkTheme.light,
             builder: (context, child) {
               final scale = _preferences.textScaleFactor;
+              final systemScale = MediaQuery.textScalerOf(context).scale(1.0);
               return MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(textScaler: TextScaler.linear(scale)),
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: TextScaler.linear(math.max(scale, systemScale)),
+                ),
                 child: child!,
               );
             },

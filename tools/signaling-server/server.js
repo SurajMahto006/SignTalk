@@ -118,8 +118,17 @@ function serveStatic(req, res) {
 const server = http.createServer((req, res) => {
   const pathOnly = (req.url || '/').split('?')[0];
   if (req.method === 'GET' && (pathOnly === '/health' || pathOnly === '/healthz')) {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('SignTalk signaling server OK\n');
+    const body = JSON.stringify({
+      status: 'ok',
+      service: 'signtalk-signaling',
+      uptimeSec: Math.floor(process.uptime()),
+      activeRooms: rooms.size,
+      registeredInboxes: inboxes.size,
+      geminiConfigured: !freeTierConfig().error,
+      staticWebReady: staticEnabled,
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(`${body}\n`);
     return;
   }
   if (!serveStatic(req, res)) {

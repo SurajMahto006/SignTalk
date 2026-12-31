@@ -249,25 +249,17 @@ class _RoundIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: SignTalkColors.card,
-        shape: const CircleBorder(
-          side: BorderSide(color: SignTalkColors.border),
-        ),
-        child: Semantics(
-          button: true,
-          label: tooltip,
-          child: GestureDetector(
-            onTap: onTap,
-            child: SizedBox(
-              width: 44,
-              height: 44,
-              child: Icon(icon, color: SignTalkColors.primaryText, size: 23),
-            ),
-          ),
-        ),
+    return Material(
+      color: SignTalkColors.card,
+      shape: const CircleBorder(
+        side: BorderSide(color: SignTalkColors.border),
+      ),
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onTap,
+        constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+        padding: EdgeInsets.zero,
+        icon: Icon(icon, color: SignTalkColors.primaryText, size: 23),
       ),
     );
   }
@@ -347,7 +339,7 @@ class _HeroCard extends StatelessWidget {
                   const Text(
                     'Use sign language, speech and text to connect with everyone.',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: Color(0xFFF1F5F9),
                       height: 1.35,
                       fontSize: 14,
                     ),

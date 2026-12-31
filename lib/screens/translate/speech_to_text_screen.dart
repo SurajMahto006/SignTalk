@@ -213,6 +213,7 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
   @override
   Widget build(BuildContext context) {
     final tts = SignTalkScope.of(context).textToSpeech;
+    final captionsEnabled = SignTalkScope.preferencesOf(context).captionsEnabled;
     final statusText = _isPaused ? 'Paused' : (_lastError ?? _statusMessage);
 
     return ListenableBuilder(
@@ -235,9 +236,11 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
                   cameraActive: _cameraActive,
                   viewType: SignTalkScope.of(context).cameraPreview.viewType,
                   errorMessage: _cameraError,
-                  caption: _textController.text.trim().isEmpty
-                      ? statusText
-                      : _textController.text,
+                  caption: !captionsEnabled
+                      ? 'Captions hidden in Settings'
+                      : (_textController.text.trim().isEmpty
+                            ? statusText
+                            : _textController.text),
                 ),
               ),
             ),

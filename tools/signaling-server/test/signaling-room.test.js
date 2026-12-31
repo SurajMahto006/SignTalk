@@ -124,4 +124,17 @@ test('server CallPresence handles register, queued offline chat, invite, and rej
   alice.send(JSON.stringify({ type: 'invite', toUserId: 'bob01', fromName: 'Alice', roomId: 'c-alice01-bob01' }));
   await new Promise((r) => setTimeout(r, 80));
   assert.ok(bobMsgs.some((m) => m.type === 'incoming_call' && m.fromUserId === 'alice01' && m.roomId === 'c-alice01-bob01'));
+
+  // Health endpoint returns structured JSON status
+  const http = require('node:http');
+  const healthRes = await new Promise((resolve, reject) => {
+    http.get('http://127.0.0.1:' + server.address().port + '/healthz', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    }).on('error', reject);
+  });
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.body.status, 'ok');
+  assert.equal(typeof healthRes.body.activeRooms, 'number');
 });

@@ -14,6 +14,7 @@ import '../screens/settings/settings_screen.dart';
 import '../screens/translate/sign_to_text_screen.dart';
 import '../screens/translate/speech_to_text_screen.dart';
 import '../services/auth/auth_service.dart';
+import '../services/contacts/contacts_service.dart';
 import '../services/permissions/device_permission_status.dart';
 import '../services/webrtc/call_presence.dart';
 import '../theme/sign_talk_colors.dart';
@@ -31,6 +32,7 @@ class _MainShellState extends State<MainShell> {
   int _selectedIndex = 0;
   bool _videoCallOpen = false;
   bool _outgoingCall = true;
+  bool _audioOnlyCall = false;
   String? _activeTool;
   int _conversationsSession = 0;
   String? _chatContact;
@@ -43,6 +45,7 @@ class _MainShellState extends State<MainShell> {
   StreamSubscription<LiveChatMessage>? _chatSub;
   String? _syncedCloudUserId;
   AuthService? _authListened;
+  ContactsService? _contactsListened;
 
   static const _tabLabels = ['Home', 'Logs', 'Chats', 'Settings'];
 
@@ -94,22 +97,44 @@ class _MainShellState extends State<MainShell> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final auth = SignTalkScope.of(context).authService;
+    final scope = SignTalkScope.of(context);
+    final auth = scope.authService;
     if (!identical(_authListened, auth)) {
       _authListened?.removeListener(_syncPresence);
       _authListened = auth;
       auth.addListener(_syncPresence);
     }
+    final contactsService = scope.contactsService;
+    if (contactsService != null && !identical(_contactsListened, contactsService)) {
+      _contactsListened?.removeListener(_syncContactsToBook);
+      _contactsListened = contactsService;
+      contactsService.addListener(_syncContactsToBook);
+    }
     _syncPresence();
+    _syncContactsToBook();
   }
 
   @override
   void dispose() {
     _authListened?.removeListener(_syncPresence);
+    _contactsListened?.removeListener(_syncContactsToBook);
     unawaited(_incomingSub?.cancel());
     unawaited(_chatSub?.cancel());
     _presence.dispose();
     super.dispose();
+  }
+
+  void _syncContactsToBook() {
+    final service = _contactsListened;
+    if (service == null || !mounted) return;
+    final scope = SignTalkScope.of(context);
+    final ownerId = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+    for (final c in service.savedContacts) {
+      final key = c.username.trim().isNotEmpty ? c.username.trim() : c.name.trim();
+      if (key.isNotEmpty) {
+        unawaited(scope.contacts.ensure(ownerId: ownerId, name: c.name));
+      }
+    }
   }
 
   void _syncPresence() {
@@ -145,7 +170,30 @@ class _MainShellState extends State<MainShell> {
     final appWidth = viewportWidth < 390
         ? viewportWidth
         : (viewportWidth < 760 ? 520.0 : 640.0);
-    return Scaffold(
+    final canPopShell = _selectedIndex == 0 &&
+        _activeTool == null &&
+        !_videoCallOpen &&
+        _incoming == null &&
+        _chatContact == null;
+    return PopScope(
+      canPop: canPopShell,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        setState(() {
+          if (_videoCallOpen) {
+            _videoCallOpen = false;
+          } else if (_incoming != null) {
+            _incoming = null;
+          } else if (_activeTool != null) {
+            _activeTool = null;
+          } else if (_chatContact != null) {
+            _chatContact = null;
+          } else if (_selectedIndex != 0) {
+            _selectedIndex = 0;
+          }
+        });
+      },
+      child: Scaffold(
       backgroundColor: SignTalkColors.background,
       body: SafeArea(
         child: Center(
@@ -168,6 +216,7 @@ class _MainShellState extends State<MainShell> {
                             peerUserId: _peerUserId,
                             roomId: _callRoomId,
                             outgoing: _outgoingCall,
+                            audioOnly: _audioOnlyCall,
                             presence: _presence,
                             onClose: () =>
                                 setState(() => _videoCallOpen = false),
@@ -212,6 +261,7 @@ class _MainShellState extends State<MainShell> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -268,6 +318,11 @@ class _MainShellState extends State<MainShell> {
     _startCall(name);
   }
 
+  void _openAudioCall() {
+    final name = _chatContact ?? _contactName;
+    _startCall(name, audioOnly: true);
+  }
+
   void _openContactVideoCall(String contactName) => _startCall(contactName);
 
   String _resolvePeerUserId(String contactName) {
@@ -287,6 +342,7 @@ class _MainShellState extends State<MainShell> {
   void _startCall(
     String contactName, {
     bool outgoing = true,
+    bool audioOnly = false,
     String? peerUserId,
     String? roomId,
   }) {
@@ -298,6 +354,7 @@ class _MainShellState extends State<MainShell> {
       _peerUserId = peer;
       _callRoomId = roomId ?? newCallRoomId();
       _outgoingCall = outgoing;
+      _audioOnlyCall = audioOnly;
       _selectedIndex = 2;
       _incoming = null;
       _videoCallOpen = true;
@@ -358,6 +415,7 @@ class _MainShellState extends State<MainShell> {
           : ConversationsScreen(
               key: ValueKey('$_conversationsSession-$_chatContact'),
               contactName: _chatContact!,
+              onOpenAudioCall: _openAudioCall,
               onOpenVideoCall: _openVideoCall,
               onBack: () => setState(() => _chatContact = null),
               presence: _presence,

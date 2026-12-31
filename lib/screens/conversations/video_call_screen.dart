@@ -25,6 +25,7 @@ class VideoCallScreen extends StatefulWidget {
     required this.outgoing,
     required this.presence,
     required this.onClose,
+    this.audioOnly = false,
   });
 
   final String contactName;
@@ -33,6 +34,7 @@ class VideoCallScreen extends StatefulWidget {
   final bool outgoing;
   final CallPresence presence;
   final VoidCallback onClose;
+  final bool audioOnly;
 
   @override
   State<VideoCallScreen> createState() => _VideoCallScreenState();
@@ -106,7 +108,18 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       final fromName = (me?.name.trim().isNotEmpty ?? false)
           ? me!.name.trim()
           : (me?.userId ?? 'Someone');
-      if (mounted) setState(() => _callNote = 'Ringing…');
+      if (mounted) {
+        setState(
+          () => _callNote = widget.audioOnly ? 'Calling (Audio)…' : 'Ringing…',
+        );
+      }
+      final decision = Completer<bool?>();
+      _answerSub = widget.presence.responses.listen((answer) {
+        if (answer.roomId != widget.roomId || _closing || decision.isCompleted) {
+          return;
+        }
+        decision.complete(answer.accepted);
+      });
       final delivered = await widget.presence.invite(
         toUserId: widget.peerUserId,
         fromName: fromName,
@@ -114,19 +127,27 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       );
       if (!mounted || _closing) return;
       if (!delivered) {
+        await _answerSub?.cancel();
+        _answerSub = null;
         setState(
           () => _callNote =
               '${widget.contactName} is not in the app right now.',
         );
         return;
       }
-      _answerSub = widget.presence.responses.listen((answer) {
-        if (answer.roomId != widget.roomId || answer.accepted || _closing) {
-          return;
-        }
-        unawaited(_call.hangUp());
-        if (mounted) setState(() => _callNote = 'Call declined');
-      });
+      final accepted = await decision.future.timeout(
+        const Duration(seconds: 45),
+        onTimeout: () => null,
+      );
+      if (!mounted || _closing) return;
+      if (accepted != true) {
+        setState(
+          () => _callNote = accepted == false
+              ? 'Call declined'
+              : 'No answer — please try again.',
+        );
+        return;
+      }
     }
     await _connect();
   }
@@ -139,6 +160,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         signalingUrl: WebRtcCallConfig.signalingUrlForPage(),
         roomId: widget.roomId,
         asHost: widget.outgoing,
+        videoEnabled: !widget.audioOnly,
       );
     } on ArgumentError catch (e) {
       if (mounted && !_closing) {
@@ -472,6 +494,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _call.stopSharing();
       return;
     }
+    if (!SignTalkScope.preferencesOf(context).captionsEnabled) {
+      _showSnack('Enable Captions in Settings to view live captions.');
+      return;
+    }
     if (!_call.micEnabled || !_call.hasLocalAudio) {
       _showSnack('Unmute your microphone to share captions.');
       return;
@@ -516,9 +542,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final prefs = SignTalkScope.preferencesOf(context);
     return ListenableBuilder(
-      listenable: _call,
+      listenable: Listenable.merge([_call, prefs]),
       builder: (context, _) {
+        final captionsEnabled = prefs.captionsEnabled;
         final mediaConnected =
             _call.connectionState == CallConnectionState.connected;
         final seeingThem = _call.hasRemoteVideo;
@@ -529,10 +557,12 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
             child: Column(
               children: [
                 _VideoCallTopBar(
-                  title: widget.contactName,
+                  title: widget.audioOnly
+                      ? '${widget.contactName} (Audio)'
+                      : widget.contactName,
                   onClose: () => unawaited(_closeCall()),
                 ),
-                if (_partnerTyped != null)
+                if (captionsEnabled && _partnerTyped != null)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                     child: Text(
@@ -551,7 +581,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                     child: Text(
                       _gestureStatus,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
                     ),
                   ),
                 if (!seeingThem)
@@ -559,7 +589,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                     child: _OutgoingCallBody(
                       name: widget.contactName,
                       note: _callNote ??
-                          (widget.outgoing ? 'Calling…' : 'Connecting…'),
+                          (mediaConnected
+                              ? (widget.audioOnly
+                                    ? 'Audio connected'
+                                    : (_call.statusMessage ?? 'Connected'))
+                              : (widget.outgoing ? 'Calling…' : 'Connecting…')),
                     ),
                   )
                 else
@@ -572,13 +606,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                           call: _call,
                           mediaConnected: mediaConnected,
                           showRemotePlaceholder: true,
-                          localCaption: _localGestureCaption,
-                          remoteCaption: _remoteGestureCaption,
+                          localCaption:
+                              captionsEnabled ? _localGestureCaption : null,
+                          remoteCaption:
+                              captionsEnabled ? _remoteGestureCaption : null,
                         ),
                       ),
                     ),
                   ),
-                if (_call.canCaption) _SpeechStrip(call: _call),
+                if (captionsEnabled && _call.canCaption) _SpeechStrip(call: _call),
                 if (_call.isActive)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -857,7 +893,7 @@ class _GestureCaptionChip extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.white,
-            fontSize: compact ? 9 : 18,
+            fontSize: compact ? 13 : 18,
             fontWeight: FontWeight.w600,
             height: 1.2,
           ),
