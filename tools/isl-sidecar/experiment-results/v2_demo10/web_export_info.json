@@ -1,0 +1,7 @@
+{
+  "weights_path": "C:\\Users\\Lenovo\\Desktop\\SignTalk\\web\\v2\\demo_weights.bin",
+  "manifest_path": "C:\\Users\\Lenovo\\Desktop\\SignTalk\\web\\v2\\demo_manifest.json",
+  "fixture_path": "C:\\Users\\Lenovo\\Desktop\\SignTalk\\web\\v2\\demo_fixture.json",
+  "bytes": 6625320,
+  "num_classes": 10
+}

@@ -1,0 +1,305 @@
+{
+  "schema_version": "2.0.0",
+  "validated_by_isl_expert": false,
+  "validation_status": "provisional_pending_isl_expert_review",
+  "feature_shape": [
+    32,
+    135
+  ],
+  "seed": 42,
+  "val_ratio": 0.2,
+  "labels": [
+    "48.Hello",
+    "55.Thankyou",
+    "51.GoodMorning",
+    "54.Goodnight",
+    "49.Howareyou",
+    "56.Pleased",
+    "3.happy",
+    "98.sick",
+    "19.House",
+    "11.Car"
+  ],
+  "display_names": [
+    "Hello",
+    "Thank you",
+    "Good Morning",
+    "Good Night",
+    "How are you",
+    "Pleased",
+    "Happy",
+    "Sick",
+    "House",
+    "Car"
+  ],
+  "label_to_id": {
+    "48.Hello": 0,
+    "55.Thankyou": 1,
+    "51.GoodMorning": 2,
+    "54.Goodnight": 3,
+    "49.Howareyou": 4,
+    "56.Pleased": 5,
+    "3.happy": 6,
+    "98.sick": 7,
+    "19.House": 8,
+    "11.Car": 9
+  },
+  "class_weights": {
+    "48.Hello": 0.992366,
+    "55.Thankyou": 0.992366,
+    "51.GoodMorning": 0.992366,
+    "54.Goodnight": 0.992366,
+    "49.Howareyou": 0.992366,
+    "56.Pleased": 0.992366,
+    "3.happy": 0.992366,
+    "98.sick": 0.992366,
+    "19.House": 0.992366,
+    "11.Car": 1.068702
+  },
+  "split_counts": {
+    "train": 139,
+    "val": 30,
+    "test": 40
+  },
+  "real_signer_disjoint_verified": true,
+  "skipped_count": 0,
+  "skipped_samples": [],
+  "per_class_distribution": {
+    "48.Hello": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "55.Thankyou": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "51.GoodMorning": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "54.Goodnight": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "49.Howareyou": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "56.Pleased": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "3.happy": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "98.sick": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "19.House": {
+      "train": {
+        "samples": 14,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    },
+    "11.Car": {
+      "train": {
+        "samples": 13,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "val": {
+        "samples": 3,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      },
+      "test": {
+        "samples": 4,
+        "known_signer_count": 0,
+        "signers": [
+          "unknown_include_legacy"
+        ]
+      }
+    }
+  },
+  "limitations": [
+    "AI4Bharat INCLUDE CSVs do not provide signer IDs; INCLUDE clips use signer_id='unknown_include_legacy'.",
+    "All 10 INCLUDE class labels are provisional (validated_by_isl_expert=false) pending ISL-expert review.",
+    "Indian alphabet/digit dataset (Downloads/Indian) is kept strictly separate and excluded.",
+    "No browser-recorded webcam or IDLE bundles were supplied; IDLE class not fabricated, and test split consists solely of held-out INCLUDE test_include.csv clips."
+  ]
+}

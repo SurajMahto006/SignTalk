@@ -1,0 +1,431 @@
+{
+  "schema_version": "2.0.0",
+  "model_type": "bilstm",
+  "param_count": 1656330,
+  "device": "cpu",
+  "gpu_name": null,
+  "seed": 42,
+  "best_epoch": 45,
+  "epochs_completed": 70,
+  "checkpoint_path": "C:\\Users\\Lenovo\\Desktop\\SignTalk\\tools\\isl-sidecar\\experiment-results\\v2_demo10\\bilstm\\best_model.pt",
+  "validated_by_isl_expert": false,
+  "dataset_split_counts": {
+    "train": 139,
+    "val": 30,
+    "test": 40
+  },
+  "val_metrics": {
+    "samples": 30,
+    "loss": 0.518114,
+    "accuracy": 0.9333,
+    "macro_precision": 0.96,
+    "macro_recall": 0.9333,
+    "macro_f1": 0.935,
+    "mean_inference_ms_per_clip": 1.0539,
+    "mean_top1_confidence": 0.8215,
+    "per_class": [
+      {
+        "label": "48.Hello",
+        "precision": 1.0,
+        "recall": 0.6667,
+        "f1": 0.8,
+        "support": 3
+      },
+      {
+        "label": "55.Thankyou",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "51.GoodMorning",
+        "precision": 0.6,
+        "recall": 1.0,
+        "f1": 0.75,
+        "support": 3
+      },
+      {
+        "label": "54.Goodnight",
+        "precision": 1.0,
+        "recall": 0.6667,
+        "f1": 0.8,
+        "support": 3
+      },
+      {
+        "label": "49.Howareyou",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "56.Pleased",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "3.happy",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "98.sick",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "19.House",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      {
+        "label": "11.Car",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      }
+    ],
+    "confusion_matrix": [
+      [
+        2,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        1,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3
+      ]
+    ]
+  },
+  "test_metrics": {
+    "samples": 40,
+    "loss": 0.728826,
+    "accuracy": 0.875,
+    "macro_precision": 0.8767,
+    "macro_recall": 0.875,
+    "macro_f1": 0.8625,
+    "mean_inference_ms_per_clip": 1.1466,
+    "mean_top1_confidence": 0.8707,
+    "per_class": [
+      {
+        "label": "48.Hello",
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.8571,
+        "support": 4
+      },
+      {
+        "label": "55.Thankyou",
+        "precision": 0.8,
+        "recall": 1.0,
+        "f1": 0.8889,
+        "support": 4
+      },
+      {
+        "label": "51.GoodMorning",
+        "precision": 0.8,
+        "recall": 1.0,
+        "f1": 0.8889,
+        "support": 4
+      },
+      {
+        "label": "54.Goodnight",
+        "precision": 0.5,
+        "recall": 0.25,
+        "f1": 0.3333,
+        "support": 4
+      },
+      {
+        "label": "49.Howareyou",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      {
+        "label": "56.Pleased",
+        "precision": 0.6667,
+        "recall": 1.0,
+        "f1": 0.8,
+        "support": 4
+      },
+      {
+        "label": "3.happy",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      {
+        "label": "98.sick",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      },
+      {
+        "label": "19.House",
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.8571,
+        "support": 4
+      },
+      {
+        "label": "11.Car",
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 4
+      }
+    ],
+    "confusion_matrix": [
+      [
+        3,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        1,
+        1,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        4
+      ]
+    ]
+  },
+  "limitations": [
+    "AI4Bharat INCLUDE CSVs do not provide signer IDs; INCLUDE clips use signer_id='unknown_include_legacy'.",
+    "All 10 INCLUDE class labels are provisional (validated_by_isl_expert=false) pending ISL-expert review.",
+    "Indian alphabet/digit dataset (Downloads/Indian) is kept strictly separate and excluded.",
+    "No browser-recorded webcam or IDLE bundles were supplied; IDLE class not fabricated, and test split consists solely of held-out INCLUDE test_include.csv clips."
+  ]
+}
