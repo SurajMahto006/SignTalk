@@ -7,10 +7,11 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/speech/text_to_speech_service.dart';
-import '../../services/webrtc/call_media_state.dart';
+import '../../services/webrtc/call_presence.dart';
 import '../../services/webrtc/webrtc_call_config.dart';
-import '../../services/gesture/gesture_demo_labels.dart';
-import '../../services/gesture/gesture_recognizer_service.dart';
+import '../../services/gesture/gesture_detection.dart';
+import '../../services/isl/include_gloss_phrases.dart';
+import '../../services/isl/isl_browser_recognizer.dart';
 import '../../services/webrtc/webrtc_call_service.dart';
 import '../../theme/sign_talk_colors.dart';
 
@@ -19,10 +20,18 @@ class VideoCallScreen extends StatefulWidget {
   const VideoCallScreen({
     super.key,
     required this.contactName,
+    required this.peerUserId,
+    required this.roomId,
+    required this.outgoing,
+    required this.presence,
     required this.onClose,
   });
 
   final String contactName;
+  final String peerUserId;
+  final String roomId;
+  final bool outgoing;
+  final CallPresence presence;
   final VoidCallback onClose;
 
   @override
@@ -31,41 +40,55 @@ class VideoCallScreen extends StatefulWidget {
 
 class _VideoCallScreenState extends State<VideoCallScreen> {
   final _call = WebRtcCallService();
-  final _roomController = TextEditingController(text: 'signtalk-demo');
-  late final TextEditingController _signalUrlController;
-  final _assistController = TextEditingController();
-  bool _assistExpanded = false;
-  bool _connecting = false;
-  final _gestures = createGestureRecognizerService();
+  final _quickCaption = TextEditingController();
+  final _signs = createIslBrowserRecognizer();
   Timer? _gesturePollTimer;
   Timer? _remoteGesturePollTimer;
   StreamSubscription<GestureCaptionMessage>? _remoteGestureSub;
+  StreamSubscription<IslCaptionMessage>? _remoteIslSub;
   bool _gesturePipelineActive = false;
-  bool _remoteGesturePipelineActive = false;
-  String _gestureStatus = 'Gestures idle';
+  bool _remotePipelineActive = false;
+  String _gestureStatus = 'Signs idle';
   String? _localGestureCaption;
   String? _remoteGestureCaption;
-  String? _lastSentGesture;
+  final List<String> _partnerWords = [];
+  String? _lastSentWord;
   DateTime? _lastSentAt;
+  DateTime? _lastSignaledRemoteAt;
   String? _lastSpokenRemoteLabel;
   DateTime? _lastSpokenRemoteAt;
-  bool _gestureReleaseArmed = true;
-  String? _latchedGestureId;
-  bool _remoteDetectReleaseArmed = true;
-  String? _remoteDetectLatchedId;
-  String? _lastRemoteDetectCaption;
-  DateTime? _lastRemoteDetectAt;
   bool _callWasLogged = false;
   bool _closing = false;
+  String? _callNote;
+  String? _partnerTyped;
+  StreamSubscription<({String roomId, bool accepted})>? _answerSub;
+  StreamSubscription<SpeechCaptionMessage>? _typedSub;
 
   @override
   void initState() {
     super.initState();
-    _signalUrlController = TextEditingController(
-      text: WebRtcCallConfig.signalingUrlForPage(),
-    );
     _call.addListener(_syncGesturePipelineWithCall);
-    _remoteGestureSub = _call.gestureCaptions.listen(_onRemoteGestureCaption);
+    _remoteGestureSub = _call.gestureCaptions.listen((msg) {
+      _lastSignaledRemoteAt = DateTime.now();
+      unawaited(_onRemoteGestureCaption(msg));
+    });
+    _remoteIslSub = _call.islCaptions.listen((islMsg) {
+      _lastSignaledRemoteAt = DateTime.now();
+      final text = islMsg.sentence.isNotEmpty ? islMsg.sentence : islMsg.word;
+      if (text.isNotEmpty) {
+        unawaited(_onRemoteGestureCaption(GestureCaptionMessage(
+          fromParticipantId: islMsg.fromParticipantId,
+          gesture: islMsg.word,
+          label: text,
+          score: islMsg.confidence,
+        )));
+      }
+    });
+    _typedSub = _call.speechCaptions.listen((message) {
+      if (!mounted || _closing) return;
+      setState(() => _partnerTyped = message.text);
+      unawaited(_applyPartnerCaption(message.text));
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _closing) return;
       await SignTalkScope.of(context).cameraPreview.stop();
@@ -73,7 +96,55 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       await _call.ensureRenderers();
       if (mounted && !_closing) setState(() {});
       _syncGesturePipelineWithCall();
+      unawaited(_beginCall());
     });
+  }
+
+  Future<void> _beginCall() async {
+    if (widget.outgoing) {
+      final me = SignTalkScope.of(context).authService.currentUser;
+      final fromName = (me?.name.trim().isNotEmpty ?? false)
+          ? me!.name.trim()
+          : (me?.userId ?? 'Someone');
+      if (mounted) setState(() => _callNote = 'Ringing…');
+      final delivered = await widget.presence.invite(
+        toUserId: widget.peerUserId,
+        fromName: fromName,
+        roomId: widget.roomId,
+      );
+      if (!mounted || _closing) return;
+      if (!delivered) {
+        setState(
+          () => _callNote =
+              '${widget.contactName} is not in the app right now.',
+        );
+        return;
+      }
+      _answerSub = widget.presence.responses.listen((answer) {
+        if (answer.roomId != widget.roomId || answer.accepted || _closing) {
+          return;
+        }
+        unawaited(_call.hangUp());
+        if (mounted) setState(() => _callNote = 'Call declined');
+      });
+    }
+    await _connect();
+  }
+
+  Future<void> _connect() async {
+    if (_closing) return;
+    try {
+      await _releaseCameraPreviewForCall();
+      await _call.connectToRoom(
+        signalingUrl: WebRtcCallConfig.signalingUrlForPage(),
+        roomId: widget.roomId,
+        asHost: widget.outgoing,
+      );
+    } on ArgumentError catch (e) {
+      if (mounted && !_closing) {
+        setState(() => _callNote = e.message ?? 'Could not start the call');
+      }
+    }
   }
 
   void _syncGesturePipelineWithCall() {
@@ -86,9 +157,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
 
     final remoteShould = _call.isActive && _call.hasRemoteVideo;
-    if (remoteShould && !_remoteGesturePipelineActive) {
+    if (remoteShould && !_remotePipelineActive) {
       unawaited(_startRemoteGesturePipeline());
-    } else if (!remoteShould && _remoteGesturePipelineActive) {
+    } else if (!remoteShould && _remotePipelineActive) {
       _stopRemoteGesturePipeline();
     }
   }
@@ -96,41 +167,38 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Future<void> _startGesturePipeline() async {
     if (_closing) return;
     if (_gesturePipelineActive) return;
-    if (!_gestures.isSupported) {
+    if (!_signs.isSupported) {
       if (!mounted || _closing) return;
-      setState(() => _gestureStatus = 'Gestures: Chrome/web only');
+      setState(() => _gestureStatus = 'Signs: Chrome/web only');
       return;
     }
     if (!mounted || _closing) return;
-    setState(() => _gestureStatus = 'Loading gesture model…');
-    final init = await _gestures.init();
+    setState(() => _gestureStatus = 'Loading the 262-word sign model…');
+    final ready = await _signs.init();
     if (!mounted || _closing) return;
-    if (!init.ready) {
-      setState(
-        () =>
-            _gestureStatus = 'Gesture model failed: ${init.error ?? 'unknown'}',
-      );
+    if (!ready) {
+      setState(() => _gestureStatus = 'Sign model failed to load');
       return;
     }
-    GestureStartResult? start;
-    String lastVideoId = '';
+    var started = false;
+    var lastVideoId = '';
     for (var attempt = 0; attempt < 24; attempt++) {
       if (!mounted || _closing || !_call.isActive) return;
       lastVideoId = webrtcLocalVideoElementId(_call.localRenderer);
-      start = _gestures.startOnVideoElementId(lastVideoId);
-      if (start.ok) break;
+      started = _signs.start(lastVideoId);
+      if (started) break;
       if (attempt == 0 || attempt % 4 == 0) {
         setState(
           () => _gestureStatus =
-              'Waiting for your camera preview… (${attempt + 1}/24)',
+              'Waiting for your camera… (${attempt + 1}/24)',
         );
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
-    if (start == null || !start.ok) {
+    if (!started) {
       setState(
         () => _gestureStatus =
-            'Gesture camera hook failed: ${start?.error ?? lastVideoId}. Retrying…',
+            'Could not read the camera ($lastVideoId). Retrying…',
       );
       Future<void>.delayed(const Duration(seconds: 2), () {
         if (mounted &&
@@ -146,35 +214,74 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _gesturePipelineActive = true;
     _gesturePollTimer?.cancel();
     _gesturePollTimer = Timer.periodic(
-      const Duration(milliseconds: 150),
+      const Duration(milliseconds: 200),
       (_) => _pollLocalGesture(),
     );
     setState(
-      () => _gestureStatus = 'Detecting — show HELLO, YES, or STOP pose',
+      () => _gestureStatus =
+          'Reading your signs (262 words). Your partner sees the text.',
     );
   }
 
   void _stopLocalGesturePipeline() {
     _gesturePollTimer?.cancel();
     _gesturePollTimer = null;
-    _gestures.stop();
+    _signs.stop();
     _gesturePipelineActive = false;
     if (mounted && !_closing) {
-      setState(() {
-        _gestureStatus = 'Gestures stopped';
-        _localGestureCaption = null;
-      });
+      setState(() => _gestureStatus = 'Signs stopped');
     }
+  }
+
+  Future<void> _startRemoteGesturePipeline() async {
+    if (_closing || _remotePipelineActive) return;
+    if (!_signs.isSupported) return;
+    final ready = await _signs.init();
+    if (!mounted || _closing || !ready) return;
+
+    var started = false;
+    for (var attempt = 0; attempt < 24; attempt++) {
+      if (!mounted || _closing || !_call.isActive || !_call.hasRemoteVideo) return;
+      final remoteVideoId = webrtcLocalVideoElementId(_call.remoteRenderer);
+      started = _signs.startRemote(remoteVideoId);
+      if (started) break;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    if (!started || !mounted || _closing) return;
+
+    _remotePipelineActive = true;
+    _remoteGesturePollTimer?.cancel();
+    _remoteGesturePollTimer = Timer.periodic(
+      const Duration(milliseconds: 250),
+      (_) => _pollRemoteGesture(),
+    );
   }
 
   void _stopRemoteGesturePipeline() {
     _remoteGesturePollTimer?.cancel();
     _remoteGesturePollTimer = null;
-    _gestures.stopRemote();
-    _remoteGesturePipelineActive = false;
-    if (mounted && !_closing) {
-      setState(() => _remoteGestureCaption = null);
+    _signs.stopRemote();
+    _remotePipelineActive = false;
+  }
+
+  void _pollRemoteGesture() {
+    if (_closing || !_remotePipelineActive) return;
+    final hit = _signs.consumeRemote();
+    if (hit == null || !hit.isRecognized || hit.word == null) return;
+    // If peer is already relaying live captions over signaling, skip local remote-video duplicate.
+    final lastSignaled = _lastSignaledRemoteAt;
+    if (lastSignaled != null &&
+        DateTime.now().difference(lastSignaled) < const Duration(seconds: 3)) {
+      return;
     }
+    final word = hit.word!.trim();
+    if (word.isEmpty) return;
+    unawaited(_onRemoteGestureCaption(GestureCaptionMessage(
+      fromParticipantId: widget.peerUserId,
+      gesture: word,
+      label: word,
+      score: hit.score,
+    )));
   }
 
   void _stopGesturePipeline() {
@@ -182,140 +289,54 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _stopRemoteGesturePipeline();
   }
 
-  Future<void> _startRemoteGesturePipeline() async {
-    if (_closing) return;
-    if (_remoteGesturePipelineActive) return;
-    if (!_gestures.isSupported) return;
-    final init = await _gestures.init();
-    if (!mounted || _closing || !init.ready) return;
-
-    GestureStartResult? start;
-    var lastVideoId = '';
-    for (var attempt = 0; attempt < 24; attempt++) {
-      if (!mounted || _closing || !_call.isActive || !_call.hasRemoteVideo) {
-        return;
-      }
-      lastVideoId = webrtcLocalVideoElementId(_call.remoteRenderer);
-      start = _gestures.startRemoteOnVideoElementId(lastVideoId);
-      if (start.ok) break;
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-    if (start == null || !start.ok) {
-      Future<void>.delayed(const Duration(seconds: 2), () {
-        if (mounted &&
-            !_closing &&
-            _call.isActive &&
-            _call.hasRemoteVideo &&
-            !_remoteGesturePipelineActive) {
-          unawaited(_startRemoteGesturePipeline());
-        }
-      });
-      return;
-    }
-    _remoteGesturePipelineActive = true;
-    _remoteGesturePollTimer?.cancel();
-    _remoteGesturePollTimer = Timer.periodic(
-      const Duration(milliseconds: 150),
-      (_) => _pollRemoteVideoGesture(),
-    );
-  }
-
-  void _pollRemoteVideoGesture() {
-    if (_closing) return;
-    final det = _gestures.consumeRemoteLatest();
-    if (det == null) return;
-    if (det.status == 'tracking') {
-      _remoteDetectReleaseArmed = true;
-      _remoteDetectLatchedId = null;
-      return;
-    }
-    if (!det.isRecognized || det.gesture == null) return;
-
-    final caption = GestureDemoLabels.captionForMediaPipeGesture(det.gesture);
-    if (caption == null) return;
-    if (!_remoteDetectReleaseArmed && _remoteDetectLatchedId == det.gesture) {
-      return;
-    }
-
-    final now = DateTime.now();
-    if (_lastRemoteDetectCaption == caption &&
-        _lastRemoteDetectAt != null &&
-        now.difference(_lastRemoteDetectAt!) < const Duration(seconds: 2)) {
-      return;
-    }
-    _lastRemoteDetectCaption = caption;
-    _lastRemoteDetectAt = now;
-    _remoteDetectReleaseArmed = false;
-    _remoteDetectLatchedId = det.gesture;
-    unawaited(_applyPartnerCaption(caption));
-  }
-
   void _pollLocalGesture() {
     if (_closing) return;
-    final det = _gestures.consumeLatest();
-    if (det == null) return;
-    if (det.status == 'error' && det.message != null) {
+    final hit = _signs.consume();
+    if (hit == null) return;
+    if (hit.status == 'error') {
       if (mounted && !_closing) {
-        setState(() => _gestureStatus = 'Error — ${det.message}');
+        setState(() => _gestureStatus = 'Recognizer: ${hit.message ?? "error"}');
       }
       return;
     }
-    if (det.status == 'tracking') {
-      _gestureReleaseArmed = true;
-      _latchedGestureId = null;
+    if (hit.isUncertain && hit.word != null) {
       if (mounted && !_closing) {
-        setState(
-          () => _gestureStatus =
-              'Detecting — open palm, thumb up, or closed fist',
-        );
+        setState(() => _gestureStatus = 'Detecting "${hit.word}"… hold steady');
       }
       return;
     }
-    if (!det.isRecognized || det.gesture == null) return;
+    if (!hit.isRecognized || hit.word == null) return;
 
-    final caption = GestureDemoLabels.captionForMediaPipeGesture(det.gesture);
-    if (caption == null) {
-      if (mounted && !_closing) {
-        setState(
-          () => _gestureStatus =
-              'Detecting — only HELLO / YES / STOP are sent in this demo',
-        );
-      }
-      return;
-    }
-
-    if (!_gestureReleaseArmed && _latchedGestureId == det.gesture) return;
-
+    final caption = hit.word!.trim();
+    if (caption.isEmpty) return;
     final now = DateTime.now();
-    if (_lastSentGesture == det.gesture &&
+    if (_lastSentWord == caption &&
         _lastSentAt != null &&
-        now.difference(_lastSentAt!) < const Duration(seconds: 2)) {
+        now.difference(_lastSentAt!) < const Duration(milliseconds: 1200)) {
       return;
     }
 
     final sent = _call.sendGestureCaption(
-      gesture: det.gesture!,
+      gesture: caption,
       label: caption,
-      score: det.score,
+      score: hit.score,
     );
     if (!sent) {
       if (mounted && !_closing) {
         setState(
           () => _gestureStatus =
-              'Error — signaling not joined (caption not sent)',
+              'Error — call is not joined, so the word was not sent',
         );
       }
       return;
     }
 
-    _lastSentGesture = det.gesture;
+    _lastSentWord = caption;
     _lastSentAt = now;
-    _gestureReleaseArmed = false;
-    _latchedGestureId = det.gesture;
     if (mounted && !_closing) {
       setState(() {
         _localGestureCaption = caption;
-        _gestureStatus = 'Gesture recognized — $caption';
+        _gestureStatus = 'Sent “$caption” to your partner';
       });
     }
   }
@@ -323,13 +344,25 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Future<void> _onRemoteGestureCaption(GestureCaptionMessage msg) async {
     final label = msg.label.trim();
     if (label.isEmpty || !mounted || _closing) return;
-    await _applyPartnerCaption(label);
+    if (_partnerWords.isEmpty ||
+        _partnerWords.last.toLowerCase() != label.toLowerCase()) {
+      _partnerWords.add(label);
+      if (_partnerWords.length > 8) {
+        _partnerWords.removeRange(0, _partnerWords.length - 8);
+      }
+    }
+    if (!mounted || _closing) return;
+    setState(
+      () => _remoteGestureCaption = IncludeGlossPhrases.toTemplateSentence(
+        _partnerWords,
+      ),
+    );
+    await _applyPartnerCaption(IncludeGlossPhrases.glossToReadable(label));
   }
 
-  /// Partner caption on the main video + speak the word only (HELLO / YES / STOP).
+  /// Partner word on the main video, then speak that word.
   Future<void> _applyPartnerCaption(String label) async {
     if (!mounted || _closing) return;
-    setState(() => _remoteGestureCaption = label);
     final now = DateTime.now();
     if (_lastSpokenRemoteLabel == label &&
         _lastSpokenRemoteAt != null &&
@@ -358,27 +391,17 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _stopGesturePipeline();
     _call.removeListener(_syncGesturePipelineWithCall);
     unawaited(_remoteGestureSub?.cancel());
+    unawaited(_remoteIslSub?.cancel());
+    unawaited(_answerSub?.cancel());
+    unawaited(_typedSub?.cancel());
     _call.dispose();
-    _roomController.dispose();
-    _signalUrlController.dispose();
-    _assistController.dispose();
+    _quickCaption.dispose();
     super.dispose();
   }
 
   Future<void> _releaseCameraPreviewForCall() async {
     final preview = SignTalkScope.of(context).cameraPreview;
     if (preview.isActive) await preview.stop();
-  }
-
-  Future<void> _checkMedia() async {
-    if (_connecting) return;
-    SignTalkScope.of(context).textToSpeech.primeWebSpeechFromUserGesture();
-    _connecting = true;
-    setState(() {});
-    await _releaseCameraPreviewForCall();
-    await _call.requestLocalMediaPreview();
-    _connecting = false;
-    if (mounted) setState(() {});
   }
 
   Future<void> _toggleMic() async {
@@ -403,43 +426,19 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
-  Future<void> _hostCall() async {
-    if (_connecting) return;
-    SignTalkScope.of(context).textToSpeech.primeWebSpeechFromUserGesture();
-    _connecting = true;
-    setState(() {});
-    try {
-      await _releaseCameraPreviewForCall();
-      await _call.connectToRoom(
-        signalingUrl: _signalUrlController.text,
-        roomId: _roomController.text,
-        asHost: true,
-      );
-    } on ArgumentError catch (e) {
-      _showSnack(e.message ?? e.toString());
-    } finally {
-      _connecting = false;
-      if (mounted) setState(() {});
+  Future<void> _sendQuickCaption() async {
+    final text = _quickCaption.text.trim();
+    if (text.isEmpty) return;
+    final sent = _call.sendSpeechCaption(text);
+    if (!sent) {
+      if (mounted && !_closing) {
+        setState(() => _gestureStatus = 'Wait until the call connects, then send.');
+      }
+      return;
     }
-  }
-
-  Future<void> _joinCall() async {
-    if (_connecting) return;
-    SignTalkScope.of(context).textToSpeech.primeWebSpeechFromUserGesture();
-    _connecting = true;
-    setState(() {});
-    try {
-      await _releaseCameraPreviewForCall();
-      await _call.connectToRoom(
-        signalingUrl: _signalUrlController.text,
-        roomId: _roomController.text,
-        asHost: false,
-      );
-    } on ArgumentError catch (e) {
-      _showSnack(e.message ?? e.toString());
-    } finally {
-      _connecting = false;
-      if (mounted) setState(() {});
+    _quickCaption.clear();
+    if (mounted && !_closing) {
+      setState(() => _gestureStatus = 'Sent “$text”');
     }
   }
 
@@ -456,12 +455,14 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         ownerId:
             scope.authService.currentUser?.userId ?? AuthService.demoUserId,
         contactName: widget.contactName,
-        roomId: _roomController.text.trim(),
+        roomId: widget.roomId,
       );
     }
     _call.removeListener(_syncGesturePipelineWithCall);
     await _remoteGestureSub?.cancel();
     _remoteGestureSub = null;
+    await _remoteIslSub?.cancel();
+    _remoteIslSub = null;
     _stopGesturePipeline();
     if (mounted) await _call.hangUp();
   }
@@ -507,30 +508,6 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
-  Future<void> _speakAssistText() async {
-    final prefs = SignTalkScope.preferencesOf(context);
-    final tts = SignTalkScope.of(context).textToSpeech;
-    final text = _assistController.text.trim();
-    if (text.isEmpty) {
-      _showSnack('Enter text to speak.');
-      return;
-    }
-    await tts.setLanguage(prefs.speechLocale);
-    final outcome = await tts.speak(text, enabled: prefs.spokenOutputEnabled);
-    if (outcome == SpeakOutcome.failed || outcome == SpeakOutcome.unavailable) {
-      _showSnack('Could not speak text.');
-    }
-  }
-
-  Future<void> _tryIslFromCall() async {
-    final isl = SignTalkScope.of(context).islRecognition;
-    final result = await isl.recognizeClip(jpegFrames: const []);
-    _showSnack(result.message ?? isl.rawAdapter.displayName);
-    if (result.isSuccess && result.label != null) {
-      _assistController.text = result.label!;
-    }
-  }
-
   void _showSnack(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
@@ -544,81 +521,45 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       builder: (context, _) {
         final mediaConnected =
             _call.connectionState == CallConnectionState.connected;
-        final islStatus = SignTalkScope.of(context)
-            .islRecognition
-            .rawAdapter
-            .displayName;
-        final inCall = _call.isActive;
+        final seeingThem = _call.hasRemoteVideo;
 
         return ColoredBox(
-          color: inCall ? const Color(0xFF0B0B0C) : SignTalkColors.background,
+          color: const Color(0xFF0B0B0C),
           child: SafeArea(
             child: Column(
               children: [
                 _VideoCallTopBar(
-                  onDark: inCall,
-                  assistExpanded: _assistExpanded,
+                  title: widget.contactName,
                   onClose: () => unawaited(_closeCall()),
-                  onToggleAssist: () =>
-                      setState(() => _assistExpanded = !_assistExpanded),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                  child: Column(
-                    children: [
-                      _EssentialStatusLine(
-                        call: _call,
-                        connecting: _connecting,
-                        onDark: inCall,
+                if (_partnerTyped != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                    child: Text(
+                      _partnerTyped!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
                       ),
-                      if (inCall) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          _gestureStatus,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: inCall
-                                ? Colors.white60
-                                : SignTalkColors.secondaryText,
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
-                ),
-                if (!inCall)
+                if (seeingThem)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    child: Text(
+                      _gestureStatus,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                  ),
+                if (!seeingThem)
                   Expanded(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Column(
-                        children: [
-                          _LobbyPanel(
-                            roomController: _roomController,
-                            signalUrlController: _signalUrlController,
-                            connecting: _connecting,
-                            onCheckMedia: () => unawaited(_checkMedia()),
-                            onHost: () => unawaited(_hostCall()),
-                            onJoin: () => unawaited(_joinCall()),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(16),
-                              child: SizedBox(
-                                height: 300,
-                                child: _CallVideoStack(
-                                  call: _call,
-                                  mediaConnected: mediaConnected,
-                                  showRemotePlaceholder: true,
-                                  localCaption: _localGestureCaption,
-                                  remoteCaption: _remoteGestureCaption,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                    child: _OutgoingCallBody(
+                      name: widget.contactName,
+                      note: _callNote ??
+                          (widget.outgoing ? 'Calling…' : 'Connecting…'),
                     ),
                   )
                 else
@@ -638,6 +579,30 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                     ),
                   ),
                 if (_call.canCaption) _SpeechStrip(call: _call),
+                if (_call.isActive)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                    child: TextField(
+                      controller: _quickCaption,
+                      style: const TextStyle(color: Colors.white),
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => unawaited(_sendQuickCaption()),
+                      decoration: InputDecoration(
+                        hintText: 'Type a message',
+                        hintStyle: const TextStyle(color: Colors.white54),
+                        filled: true,
+                        fillColor: Colors.white10,
+                        suffixIcon: IconButton(
+                          onPressed: () => unawaited(_sendQuickCaption()),
+                          icon: const Icon(Icons.send, color: Colors.white),
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(24),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
                 _CallControls(
                   captionAction: _call.canCaption
                       ? () => unawaited(_toggleCaptions())
@@ -646,18 +611,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                   enabled: true,
                   micOn: _call.micEnabled,
                   cameraOn: _call.cameraEnabled,
-                  onDark: inCall,
+                  onDark: true,
                   onToggleMic: () => unawaited(_toggleMic()),
                   onToggleCamera: () => unawaited(_toggleCamera()),
                   onEnd: () => unawaited(_closeCall()),
                 ),
-                if (_assistExpanded)
-                  _AssistancePanel(
-                    controller: _assistController,
-                    islStatus: islStatus,
-                    onSpeak: () => unawaited(_speakAssistText()),
-                    onTryIsl: () => unawaited(_tryIslFromCall()),
-                  ),
               ],
             ),
           ),
@@ -667,122 +625,87 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 }
 
-class _VideoCallTopBar extends StatelessWidget {
-  const _VideoCallTopBar({
-    required this.onDark,
-    required this.assistExpanded,
-    required this.onClose,
-    required this.onToggleAssist,
-  });
+class _OutgoingCallBody extends StatelessWidget {
+  const _OutgoingCallBody({required this.name, required this.note});
 
-  final bool onDark;
-  final bool assistExpanded;
-  final VoidCallback onClose;
-  final VoidCallback onToggleAssist;
+  final String name;
+  final String note;
 
   @override
   Widget build(BuildContext context) {
-    final fg = onDark ? Colors.white : SignTalkColors.primaryText;
+    final initial = name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
+    return Column(
+      children: [
+        const Spacer(),
+        CircleAvatar(
+          radius: 54,
+          backgroundColor: SignTalkColors.primaryBlue,
+          child: Text(
+            initial,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 42,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Text(
+          name,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          note,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white70, fontSize: 16),
+        ),
+        const Spacer(),
+      ],
+    );
+  }
+}
+
+class _VideoCallTopBar extends StatelessWidget {
+  const _VideoCallTopBar({
+    required this.title,
+    required this.onClose,
+  });
+
+  final String title;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
       child: Row(
         children: [
           IconButton(
             onPressed: onClose,
-            icon: Icon(Icons.close, color: fg),
-            tooltip: 'Close',
+            icon: const Icon(Icons.close, color: Colors.white),
+            tooltip: 'End call',
           ),
           Expanded(
             child: Text(
-              'Live video call',
+              title,
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
-                color: fg,
+                color: Colors.white,
               ),
             ),
           ),
-          IconButton(
-            onPressed: onToggleAssist,
-            icon: Icon(
-              assistExpanded
-                  ? Icons.keyboard_arrow_down
-                  : Icons.keyboard_arrow_up,
-              color: fg,
-            ),
-            tooltip: 'Assistance panel',
-          ),
+          const SizedBox(width: 48),
         ],
       ),
     );
-  }
-}
-
-class _EssentialStatusLine extends StatelessWidget {
-  const _EssentialStatusLine({
-    required this.call,
-    required this.connecting,
-    required this.onDark,
-  });
-
-  final WebRtcCallService call;
-  final bool connecting;
-  final bool onDark;
-
-  @override
-  Widget build(BuildContext context) {
-    final error = call.errorMessage;
-    final text = connecting ? 'Working…' : _friendlyStatus(call, error);
-    final color = error != null
-        ? SignTalkColors.callRed
-        : (onDark
-              ? Colors.white.withValues(alpha: 0.85)
-              : SignTalkColors.secondaryText);
-
-    return Text(
-      text,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      textAlign: TextAlign.center,
-      style: TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w500,
-        height: 1.25,
-        color: color,
-      ),
-    );
-  }
-
-  static String _friendlyStatus(WebRtcCallService call, String? error) {
-    if (error != null) return error;
-    if (call.mediaPathState == CallMediaPathState.reconnecting) {
-      return 'Reconnecting…';
-    }
-    if (call.signalingState == CallSignalingState.connecting ||
-        call.mediaPathState == CallMediaPathState.negotiating ||
-        call.mediaPathState == CallMediaPathState.preparingLocalMedia) {
-      return 'Connecting…';
-    }
-    if (call.mediaPathState == CallMediaPathState.connected && call.isActive) {
-      if (call.hasRemoteVideo || call.hasRemoteAudio) {
-        return 'Connected — remote media active';
-      }
-      if (call.signalingState == CallSignalingState.joined) {
-        return 'Signaling joined — waiting for remote camera/audio…';
-      }
-      return 'Waiting for remote media…';
-    }
-    if (call.signalingState == CallSignalingState.joined &&
-        !call.hasRemoteVideo &&
-        !call.hasRemoteAudio &&
-        call.isActive) {
-      return 'Signaling joined — waiting for WebRTC media…';
-    }
-    if (call.statusMessage != null && call.statusMessage!.isNotEmpty) {
-      return call.statusMessage!;
-    }
-    return 'Set up room details below, then host or join.';
   }
 }
 
@@ -929,95 +852,16 @@ class _GestureCaptionChip extends StatelessWidget {
         ),
         child: Text(
           text,
-          maxLines: compact ? 2 : 3,
+          maxLines: compact ? 2 : 4,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.white,
-            fontSize: compact ? 8 : 12,
+            fontSize: compact ? 9 : 18,
             fontWeight: FontWeight.w600,
             height: 1.2,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _LobbyPanel extends StatelessWidget {
-  const _LobbyPanel({
-    required this.roomController,
-    required this.signalUrlController,
-    required this.connecting,
-    required this.onCheckMedia,
-    required this.onHost,
-    required this.onJoin,
-  });
-
-  final TextEditingController roomController;
-  final TextEditingController signalUrlController;
-  final bool connecting;
-  final VoidCallback onCheckMedia;
-  final VoidCallback onHost;
-  final VoidCallback onJoin;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: Column(
-        children: [
-          if (WebRtcCallConfig.needsSeparateSignalingTunnel) ...[
-            Text(
-              WebRtcCallConfig.tunnelSignalingSetupHint,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: SignTalkColors.primaryBlue, height: 1.35),
-            ),
-            const SizedBox(height: 8),
-          ],
-          TextField(
-            controller: signalUrlController,
-            decoration: InputDecoration(
-              labelText: 'Signaling WebSocket URL',
-              hintText: WebRtcCallConfig.needsSeparateSignalingTunnel
-                  ? 'wss://your-signaling-tunnel.trycloudflare.com'
-                  : 'wss:// or ws://…',
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: roomController,
-            decoration: const InputDecoration(
-              labelText: 'Room ID (same on both devices)',
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: connecting ? null : onCheckMedia,
-              child: const Text('Check camera & microphone'),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton(
-                  onPressed: connecting ? null : onHost,
-                  child: const Text('Host call'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: connecting ? null : onJoin,
-                  child: const Text('Join call'),
-                ),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -1155,64 +999,6 @@ class _RoundBtn extends StatelessWidget {
     );
   }
 }
-
-class _AssistancePanel extends StatelessWidget {
-  const _AssistancePanel({
-    required this.controller,
-    required this.islStatus,
-    required this.onSpeak,
-    required this.onTryIsl,
-  });
-
-  final TextEditingController controller;
-  final String islStatus;
-  final VoidCallback onSpeak;
-  final VoidCallback onTryIsl;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: SignTalkColors.card,
-        border: Border(top: BorderSide(color: SignTalkColors.border)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Assistance (optional)',
-              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-            ),
-            Text(
-              'ISL: $islStatus',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: controller,
-              minLines: 2,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                hintText: 'Type text to speak…',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 6),
-            FilledButton(onPressed: onSpeak, child: const Text('Speak')),
-            TextButton(
-              onPressed: onTryIsl,
-              child: const Text('ISL adapter status'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _SpeechStrip extends StatefulWidget {
   const _SpeechStrip({required this.call});
   final WebRtcCallService call;

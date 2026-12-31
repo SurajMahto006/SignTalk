@@ -79,6 +79,38 @@ function canRelay(msg) {
   return ALLOWED_RELAY_TYPES.has(msg.type);
 }
 
+function normalizeUserId(userId) {
+  if (typeof userId !== 'string') return null;
+  const clean = userId.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (clean.length < 2 || clean.length > 32) return null;
+  return clean;
+}
+
+function registerInbox(inboxes, ws, userId) {
+  const id = normalizeUserId(userId);
+  if (!id) return { error: 'Invalid user id' };
+  if (ws.inboxUserId && inboxes.get(ws.inboxUserId) === ws) {
+    inboxes.delete(ws.inboxUserId);
+  }
+  ws.inboxUserId = id;
+  inboxes.set(id, ws);
+  return { ok: true, userId: id };
+}
+
+function unregisterInbox(inboxes, ws) {
+  if (ws.inboxUserId && inboxes.get(ws.inboxUserId) === ws) {
+    inboxes.delete(ws.inboxUserId);
+  }
+}
+
+function inboxPeer(inboxes, userId) {
+  const id = normalizeUserId(userId);
+  if (!id) return null;
+  const ws = inboxes.get(id);
+  if (!ws || ws.readyState !== 1) return null;
+  return ws;
+}
+
 module.exports = {
   MAX_PEERS_PER_ROOM,
   validateRoomId,
@@ -87,4 +119,8 @@ module.exports = {
   handleLeave,
   parseMessage,
   canRelay,
+  normalizeUserId,
+  registerInbox,
+  unregisterInbox,
+  inboxPeer,
 };

@@ -25,7 +25,7 @@ void main() {
       // Sign in with demo account
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign In to SignTalk'));
+      await tester.tap(find.text('Sign in'));
       await tester.pumpAndSettle();
 
       // 1. Verify Quick Action "Contacts" is visible on Home
@@ -61,7 +61,7 @@ void main() {
 
       // 7. Verify Conversation screen opens with Aarav Sharma
       expect(find.text('Aarav Sharma'), findsWidgets);
-      expect(find.byTooltip('Back to Home'), findsOneWidget);
+      expect(find.byTooltip('Back to chats'), findsOneWidget);
     },
   );
 }

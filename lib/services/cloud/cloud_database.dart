@@ -33,6 +33,7 @@ class CloudDatabase extends ChangeNotifier {
 
   bool ready = false;
   String? lastError;
+  ConfirmationResult? _phoneConfirmation;
 
   String get statusLabel {
     if (ready) return 'Connected';
@@ -70,6 +71,12 @@ class CloudDatabase extends ChangeNotifier {
         .doc(userId.trim().toLowerCase());
   }
 
+  DocumentReference<Map<String, dynamic>> _handleDoc(String userId) {
+    return FirebaseFirestore.instance
+        .collection('handles')
+        .doc(userId.trim().toLowerCase());
+  }
+
   Future<CloudSignIn> registerAccount({
     required String userId,
     required String password,
@@ -84,30 +91,60 @@ class CloudDatabase extends ChangeNotifier {
       );
     }
     final cleaned = userId.trim().toLowerCase();
-    final createdAt = DateTime.now().toIso8601String();
-    final profile = {
-      'name': name,
-      'email': email,
-      'role': role,
-      'createdAt': createdAt,
-    };
-    try {
-      await FirebaseAuth.instance.createUserWithEmailAndPassword(
-        email: FirebaseConfig.emailForUserId(cleaned),
-        password: password,
+    final inbox = email.trim().toLowerCase();
+    if (!inbox.contains('@') || !inbox.contains('.')) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Enter an email address you can open. Password reset is sent there.',
       );
+    }
+    final createdAt = DateTime.now().toIso8601String();
+    try {
+      final taken = await _handleDoc(cleaned).get();
+      if (taken.exists) {
+        return CloudSignIn(
+          success: false,
+          message:
+              'User ID "@$cleaned" is already taken. Please choose another one.',
+        );
+      }
+      final credential = await FirebaseAuth.instance
+          .createUserWithEmailAndPassword(email: inbox, password: password);
+      final uid = credential.user?.uid;
+      if (uid == null) {
+        return const CloudSignIn(
+          success: false,
+          message: 'The account was not created. Try again.',
+        );
+      }
+      final profile = {
+        'name': name,
+        'email': inbox,
+        'role': role,
+        'authUid': uid,
+        'createdAt': createdAt,
+      };
       try {
+        await _handleDoc(cleaned).set({'uid': uid, 'email': inbox});
         await _saveUserDoc(cleaned, profile);
       } catch (error) {
         lastError = error.toString();
         if (kDebugMode) {
           debugPrint('[CloudDatabase] Profile save failed: $error');
         }
+        try {
+          await credential.user?.delete();
+        } catch (_) {}
+        notifyListeners();
+        return const CloudSignIn(
+          success: false,
+          message: 'Could not save account profile online. Please try again.',
+        );
       }
       notifyListeners();
       return CloudSignIn(success: true, user: _accountFromMap(cleaned, profile));
     } on FirebaseAuthException catch (error) {
-      return _failedSignIn(error, userId: cleaned);
+      return _failedSignIn(error, userId: cleaned, emailAccount: true);
     } catch (error) {
       lastError = error.toString();
       notifyListeners();
@@ -129,43 +166,30 @@ class CloudDatabase extends ChangeNotifier {
         message: 'Cloud sign-in is not available for this account.',
       );
     }
-    final cleaned = userId.trim().toLowerCase();
+    final identifier = userId.trim();
+    final cleaned = identifier.toLowerCase();
     try {
+      final email = await _emailForSignIn(identifier);
       await FirebaseAuth.instance.signInWithEmailAndPassword(
-        email: FirebaseConfig.emailForUserId(cleaned),
+        email: email,
         password: password,
       );
-      Map<String, dynamic>? data;
-      try {
-        final doc = await _userDoc(cleaned).get();
-        data = doc.data();
-        if (!doc.exists || data == null) {
-          data = {
-            'name': cleaned,
-            'email': '',
-            'role': 'ISL Communicator',
-            'createdAt': DateTime.now().toIso8601String(),
-          };
-          await _saveUserDoc(cleaned, data);
-        }
-      } catch (error) {
-        if (kDebugMode) {
-          debugPrint('[CloudDatabase] Profile read failed: $error');
-        }
-        data = {
-          'name': cleaned,
-          'email': '',
-          'role': 'ISL Communicator',
-        };
-      }
+      final account = await currentAccount();
       lastError = null;
       notifyListeners();
+      if (account != null) {
+        return CloudSignIn(success: true, user: account);
+      }
       return CloudSignIn(
         success: true,
-        user: _accountFromMap(cleaned, data),
+        user: _accountFromMap(cleaned.contains('@') ? email.split('@').first : cleaned, {
+          'name': cleaned.contains('@') ? email.split('@').first : cleaned,
+          'email': email,
+          'role': 'ISL Communicator',
+        }),
       );
     } on FirebaseAuthException catch (error) {
-      return _failedSignIn(error, userId: cleaned);
+      return _failedSignIn(error, userId: cleaned, emailAccount: cleaned.contains('@'));
     } catch (error) {
       lastError = error.toString();
       notifyListeners();
@@ -177,21 +201,310 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
+  Future<String> _emailForSignIn(String identifier) async {
+    final trimmed = identifier.trim().toLowerCase();
+    if (trimmed.contains('@')) return trimmed;
+    try {
+      final handle = await _handleDoc(trimmed).get();
+      final stored = handle.data()?['email'] as String?;
+      if (stored != null && stored.contains('@')) return stored;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Handle lookup failed: $error');
+      }
+    }
+    return FirebaseConfig.emailForUserId(trimmed);
+  }
+
   Future<AuthUser?> currentAccount() async {
     if (!ready) return null;
     final signedIn = FirebaseAuth.instance.currentUser;
-    final email = signedIn?.email;
-    if (email == null || !email.endsWith('@signtalk.app')) return null;
-    final userId = email.split('@').first;
-    if (userId == FirebaseConfig.guestUserId) return null;
+    if (signedIn == null) return null;
     try {
-      final doc = await _userDoc(userId).get();
-      return _accountFromMap(userId, doc.data());
+      final byUid = await FirebaseFirestore.instance
+          .collection('users')
+          .where('authUid', isEqualTo: signedIn.uid)
+          .limit(1)
+          .get();
+      if (byUid.docs.isNotEmpty) {
+        final doc = byUid.docs.first;
+        final userId = (doc.data()['userId'] as String?) ?? doc.id;
+        if (userId == FirebaseConfig.guestUserId) return null;
+        return _accountFromMap(userId, doc.data());
+      }
+      final email = signedIn.email;
+      if (email != null && email.endsWith('@signtalk.app')) {
+        final userId = email.split('@').first;
+        if (userId == FirebaseConfig.guestUserId) return null;
+        final doc = await _userDoc(userId).get();
+        return _accountFromMap(userId, doc.data());
+      }
+      final phone = signedIn.phoneNumber;
+      if (phone != null && phone.isNotEmpty) {
+        final byPhone = await FirebaseFirestore.instance
+            .collection('users')
+            .where('phone', isEqualTo: phone)
+            .limit(1)
+            .get();
+        if (byPhone.docs.isNotEmpty) {
+          final doc = byPhone.docs.first;
+          final userId = (doc.data()['userId'] as String?) ?? doc.id;
+          return _accountFromMap(userId, doc.data());
+        }
+      }
+      return null;
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[CloudDatabase] Could not load the signed-in account: $error');
       }
       return null;
+    }
+  }
+
+  Future<CloudSignIn> sendPasswordReset(String identifier) async {
+    if (!await ensureReady()) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Password reset needs an internet connection.',
+      );
+    }
+    final raw = identifier.trim();
+    if (raw.isEmpty) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Enter the email or User ID for the account.',
+      );
+    }
+    try {
+      final email = await _emailForSignIn(raw);
+      if (!email.contains('@') || email.endsWith('@signtalk.app')) {
+        return const CloudSignIn(
+          success: false,
+          message:
+              'That User ID has no inbox on the account. Use the email you registered with.',
+        );
+      }
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      return CloudSignIn(
+        success: true,
+        message: 'Reset link sent to $email. Open that inbox and follow the link.',
+      );
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'user-not-found') {
+        return const CloudSignIn(
+          success: true,
+          message:
+              'If an account uses that email, a reset link is on its way. Check the inbox and the spam folder.',
+        );
+      }
+      return _failedSignIn(error, userId: raw, emailAccount: true);
+    } catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      return const CloudSignIn(
+        success: false,
+        message: 'Could not send the reset email. Try again.',
+      );
+    }
+  }
+
+  static String normalizePhone(String raw) {
+    final compact = raw.trim().replaceAll(RegExp(r'[\s\-()]'), '');
+    if (compact.startsWith('+')) return compact;
+    if (RegExp(r'^\d{10}$').hasMatch(compact)) return '+91$compact';
+    return compact;
+  }
+
+  Future<CloudSignIn> sendPhoneCode(String phone) async {
+    if (!await ensureReady()) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Phone sign-in needs an internet connection.',
+      );
+    }
+    final number = normalizePhone(phone);
+    if (!number.startsWith('+') || number.length < 8) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Use a full number with country code, such as +919876543210.',
+      );
+    }
+    try {
+      _phoneConfirmation = await FirebaseAuth.instance.signInWithPhoneNumber(
+        number,
+      );
+      return CloudSignIn(success: true, message: 'Code sent to $number.');
+    } on FirebaseAuthException catch (error) {
+      return _failedSignIn(error, userId: number, emailAccount: false);
+    } catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      return const CloudSignIn(
+        success: false,
+        message: 'Could not send the text message. Try again.',
+      );
+    }
+  }
+
+  Future<CloudSignIn> confirmPhoneCode(String code) async {
+    final confirmation = _phoneConfirmation;
+    if (confirmation == null) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Send a code to your phone first.',
+      );
+    }
+    final digits = code.trim();
+    if (digits.length < 6) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Enter the 6-digit code from the text message.',
+      );
+    }
+    try {
+      await confirmation.confirm(digits);
+      _phoneConfirmation = null;
+      final account = await currentAccount();
+      if (account != null) {
+        return CloudSignIn(success: true, user: account);
+      }
+      return const CloudSignIn(
+        success: true,
+        message: 'Code accepted. Choose a name and User ID to finish.',
+      );
+    } on FirebaseAuthException catch (error) {
+      return _failedSignIn(error, userId: digits, emailAccount: false);
+    } catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      return const CloudSignIn(
+        success: false,
+        message: 'That code could not be checked. Send a new one.',
+      );
+    }
+  }
+
+  Future<CloudSignIn> saveSignedInProfile({
+    required String userId,
+    required String name,
+    required String role,
+    String? email,
+    String? phone,
+  }) async {
+    if (!ready) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Cloud sign-in is not available right now.',
+      );
+    }
+    final signedIn = FirebaseAuth.instance.currentUser;
+    if (signedIn == null) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Verify your phone or email before saving the profile.',
+      );
+    }
+    final cleaned = userId.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9_.]{3,}$').hasMatch(cleaned)) {
+      return const CloudSignIn(
+        success: false,
+        message:
+            'User ID can only contain letters, numbers, underscores (_), and dots (.).',
+      );
+    }
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Please enter your full name.',
+      );
+    }
+    try {
+      final taken = await _handleDoc(cleaned).get();
+      final owner = taken.data()?['uid'] as String?;
+      if (taken.exists && owner != signedIn.uid) {
+        return CloudSignIn(
+          success: false,
+          message:
+              'User ID "@$cleaned" is already taken. Please choose another one.',
+        );
+      }
+      final inbox = (email ?? signedIn.email ?? '').trim().toLowerCase();
+      final number = phone ?? signedIn.phoneNumber ?? '';
+      final profile = {
+        'name': trimmedName,
+        'email': inbox,
+        'phone': number,
+        'role': role,
+        'authUid': signedIn.uid,
+        'createdAt': DateTime.now().toIso8601String(),
+      };
+      await _handleDoc(cleaned).set({
+        'uid': signedIn.uid,
+        'email': inbox,
+      });
+      await _saveUserDoc(cleaned, profile);
+      notifyListeners();
+      return CloudSignIn(success: true, user: _accountFromMap(cleaned, profile));
+    } catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      return const CloudSignIn(
+        success: false,
+        message: 'Could not save this profile. Try again.',
+      );
+    }
+  }
+
+  Future<CloudSignIn> signInWithGoogle({String role = 'Normal person'}) async {
+    if (!await ensureReady()) {
+      return const CloudSignIn(
+        success: false,
+        message: 'Google sign-in could not reach Firebase. Check your internet connection and try again.',
+      );
+    }
+    try {
+      final credential = await FirebaseAuth.instance.signInWithPopup(
+        GoogleAuthProvider(),
+      );
+      final existing = await currentAccount();
+      if (existing != null) {
+        return CloudSignIn(success: true, user: existing);
+      }
+      final googleUser = credential.user;
+      final email = (googleUser?.email ?? '').trim().toLowerCase();
+      if (!email.contains('@')) {
+        return const CloudSignIn(
+          success: false,
+          message: 'Google did not share an email for this account.',
+        );
+      }
+      var handle = email
+          .split('@')
+          .first
+          .replaceAll(RegExp(r'[^a-z0-9_.]'), '');
+      if (handle.length < 3) handle = 'user$handle';
+      var suffix = 0;
+      while ((await _handleDoc(handle).get()).exists) {
+        suffix += 1;
+        handle = '${email.split('@').first.replaceAll(RegExp(r'[^a-z0-9_.]'), '')}$suffix';
+      }
+      final name = (googleUser?.displayName ?? handle).trim();
+      return await saveSignedInProfile(
+        userId: handle,
+        name: name.isEmpty ? handle : name,
+        role: role,
+        email: email,
+      );
+    } on FirebaseAuthException catch (error) {
+      return _failedSignIn(error, userId: 'google', emailAccount: true);
+    } catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      return const CloudSignIn(
+        success: false,
+        message: 'Google sign-in did not finish. Try again.',
+      );
     }
   }
 
@@ -215,7 +528,11 @@ class CloudDatabase extends ChangeNotifier {
     }, SetOptions(merge: true));
   }
 
-  CloudSignIn _failedSignIn(FirebaseAuthException error, {required String userId}) {
+  CloudSignIn _failedSignIn(
+    FirebaseAuthException error, {
+    required String userId,
+    required bool emailAccount,
+  }) {
     final unavailable = _cloudUnavailable(error.code);
     if (unavailable) {
       ready = false;
@@ -225,36 +542,77 @@ class CloudDatabase extends ChangeNotifier {
     return CloudSignIn(
       success: false,
       unavailable: unavailable,
-      message: _friendlyAuthMessage(error, userId: userId),
+      message: _friendlyAuthMessage(
+        error,
+        userId: userId,
+        emailAccount: emailAccount,
+      ),
     );
+  }
+
+  Future<bool> ensureReady() async {
+    if (ready) return true;
+    await start();
+    return ready;
   }
 
   bool _cloudUnavailable(String code) {
     return code.contains('api-key') ||
         code == 'app-not-authorized' ||
-        code == 'operation-not-allowed' ||
         code == 'unauthorized-domain' ||
         code == 'network-request-failed';
   }
 
-  String _friendlyAuthMessage(FirebaseAuthException error, {required String userId}) {
+  String _operationNotAllowed(FirebaseAuthException error) {
+    final detail = (error.message ?? '').toLowerCase();
+    if (detail.contains('region')) {
+      return 'Text messages are not allowed for this country yet. Use email sign-in for now.';
+    }
+    if (detail.contains('google')) {
+      return 'Google sign-in is turned off in Firebase Authentication.';
+    }
+    return 'This sign-in method is turned off in Firebase Authentication.';
+  }
+
+  String _friendlyAuthMessage(
+    FirebaseAuthException error, {
+    required String userId,
+    required bool emailAccount,
+  }) {
     final code = error.code;
     if (code.contains('api-key') || code == 'app-not-authorized') {
       return 'Online accounts are not available right now. This account stays on this phone.';
     }
     return switch (code) {
       'email-already-in-use' =>
-        'User ID "@$userId" is already taken. Please choose another one.',
+        emailAccount
+            ? 'An account already uses this email. Sign in, or tap Forgot password.'
+            : 'User ID "@$userId" is already taken. Please choose another one.',
+      'invalid-email' => 'Enter a valid email address.',
       'invalid-credential' || 'user-not-found' || 'wrong-password' =>
-        'That User ID and password do not match. Try again, or create an account.',
-      'operation-not-allowed' || 'unauthorized-domain' =>
-        'Online sign-in is not available on this site yet. You can continue as guest, or create an account on this phone.',
+        emailAccount
+            ? 'That email and password do not match. Try again, or tap Forgot password.'
+            : 'That User ID and password do not match. Try again, or create an account.',
+      'invalid-phone-number' || 'missing-phone-number' =>
+        'That phone number is not valid. Include the country code, such as +91.',
+      'invalid-verification-code' || 'invalid-verification-id' =>
+        'That code is not correct. Check the text message and try again.',
+      'session-expired' || 'code-expired' =>
+        'That code expired. Send a new one.',
+      'captcha-check-failed' =>
+        'The security check failed. Send the code again.',
+      'quota-exceeded' => 'Too many text messages were sent. Try again later.',
+      'operation-not-allowed' => _operationNotAllowed(error),
+      'unauthorized-domain' =>
+        'This website is not on the Firebase authorized domains list yet.',
       'network-request-failed' =>
         'Check your internet connection and try again.',
       'too-many-requests' =>
         'Too many tries. Wait a minute and try again.',
       'weak-password' => 'Use a password of at least 6 characters.',
-      _ => 'Could not sign in just now. You can continue as guest.',
+      'popup-closed-by-user' || 'cancelled-popup-request' =>
+        'Google sign-in was closed before it finished.',
+      _ => 'Could not sign in just now. Try again.',
     };
   }
 
@@ -432,12 +790,55 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
+  Future<List<String>> loadContacts(String userId) async {
+    if (!_canSync(userId)) return const [];
+    try {
+      final snap = await _contacts(userId).get();
+      return [
+        for (final doc in snap.docs)
+          ((doc.data()['name'] as String?) ?? doc.id).trim(),
+      ].where((name) => name.isNotEmpty).toList();
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Contact load failed: $error');
+      }
+      return const [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> loadMessages({
+    required String userId,
+    required String contactName,
+  }) async {
+    if (!_canSync(userId)) return const [];
+    try {
+      final snap = await _contacts(userId)
+          .doc(FirebaseConfig.documentId(contactName))
+          .collection('messages')
+          .orderBy('createdAt')
+          .get();
+      return [
+        for (final doc in snap.docs)
+          {
+            ...doc.data(),
+            'cloudId': doc.id,
+          },
+      ];
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Message load failed: $error');
+      }
+      return const [];
+    }
+  }
+
   Future<String?> saveMessage({
     required String userId,
     required String contactName,
     required String kind,
     required String body,
     required DateTime createdAt,
+    bool fromMe = true,
   }) async {
     if (!_canSync(userId)) return null;
     try {
@@ -451,6 +852,7 @@ class CloudDatabase extends ChangeNotifier {
       final saved = await contact.collection('messages').add({
         'kind': kind,
         'body': body,
+        'fromMe': fromMe,
         'createdAt': createdAt.toIso8601String(),
       });
       return saved.id;

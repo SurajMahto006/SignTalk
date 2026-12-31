@@ -4,7 +4,9 @@ import '../../services/auth/auth_service.dart';
 import '../../theme/sign_talk_colors.dart';
 import '../../widgets/google_logo.dart';
 
-enum AuthMode { signIn, register }
+enum AuthMode { signIn, register, reset }
+
+enum SignInMethod { email, phone }
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -15,6 +17,7 @@ class AuthScreen extends StatefulWidget {
 
 class _AuthScreenState extends State<AuthScreen> {
   AuthMode _mode = AuthMode.signIn;
+  SignInMethod _signInMethod = SignInMethod.email;
 
   final _formKey = GlobalKey<FormState>();
   final _userIdController = TextEditingController();
@@ -29,8 +32,10 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
   bool _isLoading = false;
-  bool _otpRequested = false;
+  bool _codeSent = false;
+  bool _phoneNeedsProfile = false;
   String? _errorMessage;
+  String? _infoMessage;
   String? _userIdStatusMessage;
   bool? _isUserIdAvailable;
 
@@ -120,6 +125,44 @@ class _AuthScreenState extends State<AuthScreen> {
     final password = _passwordController.text;
 
     try {
+      if (_mode == AuthMode.reset) {
+        final result = await auth.sendPasswordReset(_emailController.text.trim());
+        if (!mounted) return;
+        setState(() {
+          if (result.success) {
+            _infoMessage = result.message;
+            _errorMessage = null;
+          } else {
+            _errorMessage = result.message;
+            _infoMessage = null;
+          }
+        });
+        return;
+      }
+      if (_mode == AuthMode.signIn && _signInMethod == SignInMethod.phone) {
+        if (_phoneNeedsProfile) {
+          final result = await auth.finishPhoneAccount(
+            userId: userId,
+            name: _nameController.text.trim(),
+            role: _selectedPersonStatus,
+          );
+          if (!mounted) return;
+          if (!result.success) setState(() => _errorMessage = result.message);
+          return;
+        }
+        final result = await auth.confirmPhoneCode(_otpController.text);
+        if (!mounted) return;
+        if (!result.success) {
+          setState(() => _errorMessage = result.message);
+        } else if (result.user == null) {
+          setState(() {
+            _phoneNeedsProfile = true;
+            _infoMessage = result.message;
+            _errorMessage = null;
+          });
+        }
+        return;
+      }
       if (_mode == AuthMode.register) {
         if (password != _confirmPasswordController.text) {
           setState(() {
@@ -161,25 +204,31 @@ class _AuthScreenState extends State<AuthScreen> {
     _passwordController.text = 'SignTalk@123';
     setState(() {
       _errorMessage = null;
+      _infoMessage = null;
       _mode = AuthMode.signIn;
+      _signInMethod = SignInMethod.email;
     });
   }
 
-  void _showAuthSetupMessage() {
+  Future<void> _sendPhoneCode() async {
     setState(() {
-      _errorMessage =
-          'Firebase is required to use Google login and phone OTP. '
-          'Configure Firebase Authentication first.';
+      _isLoading = true;
+      _errorMessage = null;
+      _infoMessage = null;
     });
-  }
-
-  void _requestOtp() {
-    if (_phoneController.text.trim().isEmpty) {
-      setState(() => _errorMessage = 'Enter your phone number first.');
-      return;
-    }
-    setState(() => _otpRequested = true);
-    _showAuthSetupMessage();
+    final result = await AuthService.instance.sendPhoneCode(
+      _phoneController.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      if (result.success) {
+        _codeSent = true;
+        _infoMessage = result.message;
+      } else {
+        _errorMessage = result.message;
+      }
+    });
   }
 
   @override
@@ -222,13 +271,19 @@ class _AuthScreenState extends State<AuthScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _buildModeToggle(),
+                            if (_mode != AuthMode.reset) _buildModeToggle(),
                             const SizedBox(height: 22),
                             if (_errorMessage != null) ...[
                               _buildErrorBanner(_errorMessage!),
                               const SizedBox(height: 16),
                             ],
-                            if (_mode == AuthMode.register)
+                            if (_infoMessage != null) ...[
+                              _buildInfoBanner(_infoMessage!),
+                              const SizedBox(height: 16),
+                            ],
+                            if (_mode == AuthMode.reset)
+                              _buildResetFields()
+                            else if (_mode == AuthMode.register)
                               _buildRegisterFields()
                             else
                               _buildSignInFields(),
@@ -299,6 +354,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   setState(() {
                     _mode = AuthMode.signIn;
                     _errorMessage = null;
+                    _infoMessage = null;
                   });
                 },
               ),
@@ -311,6 +367,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   setState(() {
                     _mode = AuthMode.register;
                     _errorMessage = null;
+                    _infoMessage = null;
                   });
                 },
               ),
@@ -395,11 +452,18 @@ class _AuthScreenState extends State<AuthScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTextFieldLabel('User ID'),
+        _buildMethodSwitch(),
+        const SizedBox(height: 16),
+        if (_signInMethod == SignInMethod.phone) ...[
+          _buildPhoneSignIn(),
+        ] else ...[
+        _buildTextFieldLabel('Email or User ID'),
         TextFormField(
           controller: _userIdController,
+          keyboardType: TextInputType.emailAddress,
+          autofillHints: const [AutofillHints.username, AutofillHints.email],
           decoration: InputDecoration(
-            hintText: 'Enter your User ID (e.g. demo_user)',
+            hintText: 'name@example.com or your User ID',
             prefixIcon: const Padding(
               padding: EdgeInsets.only(left: 14, right: 8),
               child: Icon(
@@ -410,15 +474,22 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
             prefixIconConstraints: const BoxConstraints(minWidth: 42),
           ),
-          validator: (v) => (v == null || v.trim().isEmpty)
-              ? 'Please enter your User ID.'
-              : null,
+          validator: (v) {
+            if (_signInMethod != SignInMethod.email) return null;
+            final text = v?.trim() ?? '';
+            if (text.isEmpty) return 'Enter your email or User ID.';
+            if (text.contains('@') && !text.contains('.')) {
+              return 'Enter a valid email address.';
+            }
+            return null;
+          },
         ),
         const SizedBox(height: 16),
         _buildTextFieldLabel('Password'),
         TextFormField(
           controller: _passwordController,
           obscureText: _obscurePassword,
+          autofillHints: const [AutofillHints.password],
           decoration: InputDecoration(
             hintText: 'Enter your password',
             prefixIcon: const Padding(
@@ -443,10 +514,246 @@ class _AuthScreenState extends State<AuthScreen> {
                   setState(() => _obscurePassword = !_obscurePassword),
             ),
           ),
-          validator: (v) =>
-              (v == null || v.isEmpty) ? 'Please enter your password.' : null,
+          validator: (v) {
+            if (_signInMethod != SignInMethod.email || _mode != AuthMode.signIn) {
+              return null;
+            }
+            return (v == null || v.isEmpty) ? 'Please enter your password.' : null;
+          },
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            onPressed: _isLoading
+                ? null
+                : () {
+                    final current = _userIdController.text.trim();
+                    if (current.contains('@')) {
+                      _emailController.text = current;
+                    }
+                    setState(() {
+                      _mode = AuthMode.reset;
+                      _errorMessage = null;
+                      _infoMessage = null;
+                    });
+                  },
+            child: const Text('Forgot password?'),
+          ),
+        ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildMethodSwitch() {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: SignTalkColors.dividerLight,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            Expanded(
+              child: _TabButton(
+                label: 'Email',
+                selected: _signInMethod == SignInMethod.email,
+                onTap: () => setState(() {
+                  _signInMethod = SignInMethod.email;
+                  _errorMessage = null;
+                  _infoMessage = null;
+                }),
+              ),
+            ),
+            Expanded(
+              child: _TabButton(
+                label: 'Phone',
+                selected: _signInMethod == SignInMethod.phone,
+                onTap: () => setState(() {
+                  _signInMethod = SignInMethod.phone;
+                  _errorMessage = null;
+                  _infoMessage = null;
+                }),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhoneSignIn() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildTextFieldLabel('Phone number'),
+        TextFormField(
+          controller: _phoneController,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            hintText: '+91 98765 43210',
+            prefixIcon: Icon(Icons.phone_outlined),
+          ),
+          validator: (value) {
+            if (_signInMethod != SignInMethod.phone || _mode != AuthMode.signIn) {
+              return null;
+            }
+            if (value == null || value.trim().isEmpty) {
+              return 'Enter your phone number.';
+            }
+            return null;
+          },
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: _isLoading ? null : _sendPhoneCode,
+            child: Text(_codeSent ? 'Send a new code' : 'Send code'),
+          ),
+        ),
+        if (_codeSent) ...[
+          _buildTextFieldLabel('Text message code'),
+          TextFormField(
+            controller: _otpController,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            decoration: const InputDecoration(
+              hintText: '6-digit code',
+              prefixIcon: Icon(Icons.sms_outlined),
+              counterText: '',
+            ),
+            validator: (value) {
+              if (!_codeSent || _phoneNeedsProfile) return null;
+              if (value == null || value.trim().length < 6) {
+                return 'Enter the 6-digit code.';
+              }
+              return null;
+            },
+          ),
+        ],
+        if (_phoneNeedsProfile) ...[
+          const SizedBox(height: 12),
+          _buildTextFieldLabel('Full name'),
+          TextFormField(
+            controller: _nameController,
+            decoration: const InputDecoration(
+              hintText: 'Enter your full name',
+              prefixIcon: Icon(Icons.person_outline),
+            ),
+            validator: (value) {
+              if (!_phoneNeedsProfile) return null;
+              if (value == null || value.trim().isEmpty) {
+                return 'Please enter your name.';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 14),
+          _buildTextFieldLabel('User ID'),
+          TextFormField(
+            controller: _userIdController,
+            decoration: const InputDecoration(
+              hintText: 'Choose a User ID, such as suraj006',
+              prefixIcon: Icon(Icons.alternate_email),
+            ),
+            validator: (value) {
+              if (!_phoneNeedsProfile) return null;
+              final text = value?.trim().toLowerCase() ?? '';
+              if (text.length < 3) return 'Must be at least 3 characters.';
+              if (!RegExp(r'^[a-z0-9_.]+$').hasMatch(text)) {
+                return 'Only letters, numbers, _ and . allowed.';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 14),
+          _buildPersonStatusField(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildResetFields() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() {
+              _mode = AuthMode.signIn;
+              _errorMessage = null;
+            }),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('Back to sign in'),
+          ),
+        ),
+        const Text(
+          'Reset your password',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Enter the email on the account. The reset link opens in that inbox.',
+          style: TextStyle(fontSize: 13, color: SignTalkColors.secondaryText),
+        ),
+        const SizedBox(height: 16),
+        _buildTextFieldLabel('Email'),
+        TextFormField(
+          controller: _emailController,
+          keyboardType: TextInputType.emailAddress,
+          autofillHints: const [AutofillHints.email],
+          decoration: const InputDecoration(
+            hintText: 'name@example.com',
+            prefixIcon: Icon(Icons.mail_outline),
+          ),
+          validator: (value) {
+            if (_mode != AuthMode.reset) return null;
+            final email = value?.trim() ?? '';
+            if (!email.contains('@') || !email.contains('.')) {
+              return 'Enter the email on the account.';
+            }
+            return null;
+          },
         ),
       ],
+    );
+  }
+
+  Widget _buildInfoBanner(String message) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: SignTalkColors.successGreen.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: SignTalkColors.successGreen.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.check_circle_outline,
+              size: 18,
+              color: SignTalkColors.successGreen,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: SignTalkColors.primaryText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -546,6 +853,7 @@ class _AuthScreenState extends State<AuthScreen> {
             prefixIconConstraints: BoxConstraints(minWidth: 42),
           ),
           validator: (value) {
+            if (_mode != AuthMode.register) return null;
             final email = value?.trim() ?? '';
             if (email.isEmpty) return 'Enter an email you can open.';
             if (!email.contains('@') || !email.contains('.')) {
@@ -554,64 +862,13 @@ class _AuthScreenState extends State<AuthScreen> {
             return null;
           },
         ),
-        const SizedBox(height: 14),
-        _buildTextFieldLabel('Phone Number (OTP)'),
-        TextFormField(
-          controller: _phoneController,
-          keyboardType: TextInputType.phone,
-          decoration: InputDecoration(
-            hintText: '+91 98765 43210',
-            prefixIcon: const Icon(Icons.phone_outlined),
-            suffixIcon: TextButton(
-              onPressed: _isLoading ? null : _requestOtp,
-              child: const Text('Send OTP'),
-            ),
-          ),
-          validator: (v) => (v == null || v.trim().isEmpty)
-              ? 'Phone number is required.'
-              : null,
+        const SizedBox(height: 8),
+        const Text(
+          'Phone sign-in is on the Sign In tab. A text message code is sent to that number.',
+          style: TextStyle(fontSize: 12, color: SignTalkColors.secondaryText),
         ),
-        if (_otpRequested) ...[
-          const SizedBox(height: 14),
-          _buildTextFieldLabel('OTP Verification'),
-          TextFormField(
-            controller: _otpController,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            decoration: const InputDecoration(
-              hintText: 'Enter 6-digit OTP',
-              prefixIcon: Icon(Icons.verified_user_outlined),
-              counterText: '',
-            ),
-          ),
-        ],
         const SizedBox(height: 14),
-        _buildTextFieldLabel('Person Status'),
-        DropdownButtonFormField<String>(
-          initialValue: _selectedPersonStatus,
-          decoration: const InputDecoration(
-            prefixIcon: Padding(
-              padding: EdgeInsets.only(left: 14, right: 8),
-              child: Icon(
-                Icons.accessibility_new_outlined,
-                size: 20,
-                color: SignTalkColors.secondaryText,
-              ),
-            ),
-            prefixIconConstraints: BoxConstraints(minWidth: 42),
-          ),
-          items: _personStatuses
-              .map(
-                (r) => DropdownMenuItem(
-                  value: r,
-                  child: Text(r, style: const TextStyle(fontSize: 13.5)),
-                ),
-              )
-              .toList(),
-          onChanged: (val) {
-            if (val != null) setState(() => _selectedPersonStatus = val);
-          },
-        ),
+        _buildPersonStatusField(),
         const SizedBox(height: 14),
         _buildTextFieldLabel('Password (Min. 6 chars)'),
         TextFormField(
@@ -688,6 +945,40 @@ class _AuthScreenState extends State<AuthScreen> {
     );
   }
 
+  Widget _buildPersonStatusField() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildTextFieldLabel('Person status'),
+        DropdownButtonFormField<String>(
+          initialValue: _selectedPersonStatus,
+          decoration: const InputDecoration(
+            prefixIcon: Padding(
+              padding: EdgeInsets.only(left: 14, right: 8),
+              child: Icon(
+                Icons.accessibility_new_outlined,
+                size: 20,
+                color: SignTalkColors.secondaryText,
+              ),
+            ),
+            prefixIconConstraints: BoxConstraints(minWidth: 42),
+          ),
+          items: _personStatuses
+              .map(
+                (status) => DropdownMenuItem(
+                  value: status,
+                  child: Text(status, style: const TextStyle(fontSize: 13.5)),
+                ),
+              )
+              .toList(),
+          onChanged: (value) {
+            if (value != null) setState(() => _selectedPersonStatus = value);
+          },
+        ),
+      ],
+    );
+  }
+
   Widget _buildTextFieldLabel(String label) {
     return Padding(
       padding: const EdgeInsets.only(left: 4, bottom: 6),
@@ -704,7 +995,17 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Widget _buildSubmitButton() {
     return FilledButton(
-      onPressed: _isLoading ? null : _submit,
+      onPressed: _isLoading
+          ? null
+          : () {
+              if (_mode == AuthMode.signIn &&
+                  _signInMethod == SignInMethod.phone &&
+                  !_codeSent) {
+                _sendPhoneCode();
+                return;
+              }
+              _submit();
+            },
       style: FilledButton.styleFrom(
         minimumSize: const Size.fromHeight(50),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -725,15 +1026,25 @@ class _AuthScreenState extends State<AuthScreen> {
                 Icon(
                   _mode == AuthMode.register
                       ? Icons.person_add_alt_1
-                      : Icons.login,
+                      : _mode == AuthMode.reset
+                          ? Icons.mark_email_read_outlined
+                          : Icons.login,
                   size: 20,
                 ),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     _mode == AuthMode.register
-                        ? 'Create Account'
-                        : 'Sign In to SignTalk',
+                        ? 'Create account'
+                        : _mode == AuthMode.reset
+                            ? 'Send reset link'
+                            : _signInMethod == SignInMethod.phone
+                                ? (_phoneNeedsProfile
+                                    ? 'Save and continue'
+                                    : _codeSent
+                                        ? 'Verify code'
+                                        : 'Send code')
+                                : 'Sign in',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 15,
@@ -747,38 +1058,26 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _handleGoogleSignIn() async {
-    showModalBottomSheet<void>(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      backgroundColor: Colors.white,
-      builder: (sheetContext) => _GoogleAccountChooserSheet(
-        onSelectAccount: (email, name) async {
-          Navigator.pop(sheetContext);
-          setState(() {
-            _isLoading = true;
-            _errorMessage = null;
-          });
-          try {
-            final res = await AuthService.instance.signInWithGoogle(
-              email: email,
-              name: name,
-              role: _selectedPersonStatus,
-            );
-            if (!mounted) return;
-            if (!res.success) {
-              setState(() => _errorMessage = res.message);
-            }
-          } finally {
-            if (mounted) setState(() => _isLoading = false);
-          }
-        },
-      ),
-    );
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+    try {
+      final result = await AuthService.instance.signInWithGoogle(
+        role: _selectedPersonStatus,
+      );
+      if (!mounted) return;
+      if (!result.success) {
+        setState(() => _errorMessage = result.message);
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   Widget _buildGoogleButton() {
+    if (_mode == AuthMode.reset) return const SizedBox.shrink();
     return OutlinedButton.icon(
       onPressed: _isLoading ? null : _handleGoogleSignIn,
       style: OutlinedButton.styleFrom(
@@ -803,6 +1102,9 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildDemoAccountButton() {
+    if (_mode != AuthMode.signIn || _signInMethod != SignInMethod.email) {
+      return const SizedBox.shrink();
+    }
     return OutlinedButton.icon(
       onPressed: _useDemoAccount,
       style: OutlinedButton.styleFrom(
@@ -835,9 +1137,11 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
           const SizedBox(width: 6),
           Text(
-            _mode == AuthMode.register
-                ? 'Your account is saved when you create it. Email confirmation codes need a mail service, which is not connected yet.'
-                : 'Continue as guest opens the demo account. Log out any time to come back here.',
+            _mode == AuthMode.reset
+                ? 'The reset link comes from Firebase. Open the inbox for the email you typed.'
+                : _mode == AuthMode.register
+                    ? 'Use an email you can open. Forgot password sends the reset link there.'
+                    : 'Sign in with email and password, or with a phone text code. Forgot password is under the password field.',
             style: TextStyle(
               fontSize: 11,
               color: SignTalkColors.secondaryText.withValues(alpha: 0.8),
@@ -1114,264 +1418,4 @@ class _AuthHeroPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _GoogleAccountChooserSheet extends StatefulWidget {
-  const _GoogleAccountChooserSheet({required this.onSelectAccount});
-
-  final void Function(String email, String name) onSelectAccount;
-
-  @override
-  State<_GoogleAccountChooserSheet> createState() =>
-      _GoogleAccountChooserSheetState();
-}
-
-class _GoogleAccountChooserSheetState
-    extends State<_GoogleAccountChooserSheet> {
-  final _customEmailController = TextEditingController();
-  final _customNameController = TextEditingController();
-  bool _showCustom = false;
-
-  @override
-  void dispose() {
-    _customEmailController.dispose();
-    _customNameController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: 20,
-          right: 20,
-          top: 16,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Row(
-              children: [
-                GoogleLogo(size: 26),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Sign in with Google',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF202124),
-                        ),
-                      ),
-                      Text(
-                        'Choose an account to continue to SignTalk',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Color(0xFF5F6368),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            const Divider(height: 1),
-            const SizedBox(height: 10),
-            // Primary preset account
-            InkWell(
-              onTap: () => widget.onSelectAccount(
-                'surajmahto01062005@gmail.com',
-                'Suraj Mahto',
-              ),
-              borderRadius: BorderRadius.circular(12),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: SignTalkColors.primaryBlue,
-                      child: const Text(
-                        'S',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Suraj Mahto',
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF202124),
-                            ),
-                          ),
-                          Text(
-                            'surajmahto01062005@gmail.com',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: Color(0xFF5F6368),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      color: Color(0xFF5F6368),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // Secondary demo google account
-            InkWell(
-              onTap: () => widget.onSelectAccount(
-                'demo.signtalk@gmail.com',
-                'SignTalk Demo User',
-              ),
-              borderRadius: BorderRadius.circular(12),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: Colors.teal.shade700,
-                      child: const Text(
-                        'D',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'SignTalk Demo User',
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF202124),
-                            ),
-                          ),
-                          Text(
-                            'demo.signtalk@gmail.com',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: Color(0xFF5F6368),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      color: Color(0xFF5F6368),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (!_showCustom) ...[
-              InkWell(
-                onTap: () => setState(() => _showCustom = true),
-                borderRadius: BorderRadius.circular(12),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                  child: Row(
-                    children: [
-                      Icon(Icons.person_add_alt, size: 22, color: Color(0xFF1A73E8)),
-                      SizedBox(width: 14),
-                      Text(
-                        'Use another Google account',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF1A73E8),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ] else ...[
-              const SizedBox(height: 8),
-              TextField(
-                controller: _customNameController,
-                decoration: const InputDecoration(
-                  labelText: 'Your Name',
-                  hintText: 'Enter your name',
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _customEmailController,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'Google Email',
-                  hintText: 'user@gmail.com',
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () {
-                  final email = _customEmailController.text.trim();
-                  final name = _customNameController.text.trim();
-                  if (email.isNotEmpty && email.contains('@')) {
-                    widget.onSelectAccount(
-                      email,
-                      name.isNotEmpty ? name : email.split('@').first,
-                    );
-                  }
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF1A73E8),
-                ),
-                child: const Text('Continue with this account'),
-              ),
-            ],
-            const SizedBox(height: 12),
-            const Text(
-              'To continue, Google will share your name, email address, and language preference with SignTalk.',
-              style: TextStyle(fontSize: 11, color: Color(0xFF70757A)),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

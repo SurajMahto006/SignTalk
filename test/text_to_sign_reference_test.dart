@@ -18,31 +18,35 @@ void main() {
     );
 
     expect(plan.map((step) => step.label).toList(), [
-      'HELLO',
-      'FRIEND',
-      'i',
+      'Hello',
+      'Friend',
+      'I',
       'need',
-      'WATER',
+      'water',
     ]);
     expect(plan[0].known, isTrue);
-    expect(plan[2].known, isFalse);
-    expect(plan[2].detail.toLowerCase(), contains('fingerspell'));
-    expect(plan[4].known, isTrue);
+    expect(plan[1].known, isTrue);
+    expect(plan[2].known, isTrue);
+    expect(plan[3].known, isFalse);
+    expect(plan[3].detail.toLowerCase(), contains('fingerspell'));
+    expect(plan[4].known, isFalse);
   });
 
   test('lists known signs for the learn page', () {
     final steps = TextToSignReference.learnSteps();
-    expect(steps.length, greaterThan(40));
+    expect(steps.length, 262);
     expect(
-      steps.firstWhere((step) => step.label == 'HELLO').detail,
+      steps.firstWhere((step) => step.label == 'Hello').detail,
       contains('forehead'),
     );
+    expect(steps.any((step) => step.label.toLowerCase() == 'yes'), isFalse);
+    expect(steps.any((step) => step.label.toLowerCase() == 'please'), isFalse);
   });
 
   test('treats thank you as one sign', () {
     final plan = TextToSignReference.planForText('Thank you');
     expect(plan, hasLength(1));
-    expect(plan.single.label, 'THANKYOU');
+    expect(plan.single.label, 'Thankyou');
     expect(plan.single.known, isTrue);
   });
 }

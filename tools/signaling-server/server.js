@@ -17,6 +17,11 @@ const staticDir = path.resolve(
 );
 const staticEnabled = fs.existsSync(path.join(staticDir, 'index.html'));
 const rooms = new Map();
+const inboxes = new Map();
+const pendingChats = new Map();
+const MAX_PENDING_INBOXES = 500;
+const RATE_WINDOW_MS = 10000;
+const RATE_MAX_MESSAGES = 80;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -158,15 +163,118 @@ wss.on('connection', (ws, req) => {
     },
   });
 
+  let msgCount = 0;
+  let windowStart = Date.now();
   ws.on('message', (raw, binary) => {
     if (binary) {
       if (standalone) return standaloneCaptions.audio(raw);
       if (ws.room && peers().length === 1) captions.audio(raw);
       return;
     }
+    const now = Date.now();
+    if (now - windowStart > RATE_WINDOW_MS) {
+      windowStart = now;
+      msgCount = 0;
+    }
+    msgCount += 1;
+    if (msgCount > RATE_MAX_MESSAGES) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
+      return;
+    }
     const msg = room.parseMessage(raw);
     if (!msg || typeof msg.type !== 'string') {
       console.log(`[signaling] ignore invalid JSON from ${clientIp}`);
+      return;
+    }
+
+    if (msg.type === 'ping') {
+      ws.send(JSON.stringify({ type: 'pong' }));
+      return;
+    }
+
+    if (msg.type === 'register') {
+      const result = room.registerInbox(inboxes, ws, msg.userId);
+      if (result.error) {
+        ws.send(JSON.stringify({ type: 'error', message: result.error }));
+        return;
+      }
+      ws.send(JSON.stringify({ type: 'registered', userId: result.userId }));
+      const waiting = pendingChats.get(result.userId) || [];
+      pendingChats.delete(result.userId);
+      for (const item of waiting) ws.send(JSON.stringify(item));
+      return;
+    }
+
+    if (msg.type === 'invite') {
+      if (!ws.inboxUserId) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '' }));
+        return;
+      }
+      const peer = room.inboxPeer(inboxes, msg.toUserId);
+      const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
+      if (!peer || !roomId) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId }));
+        return;
+      }
+      const fromName = String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 40);
+      peer.send(
+        JSON.stringify({
+          type: 'incoming_call',
+          fromUserId: ws.inboxUserId,
+          fromName,
+          roomId,
+        }),
+      );
+      ws.send(JSON.stringify({ type: 'invite_result', delivered: true, roomId }));
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      const peer = room.inboxPeer(inboxes, msg.toUserId);
+      const body = typeof msg.body === 'string' ? msg.body.trim().slice(0, 500) : '';
+      if (!body) {
+        ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false }));
+        return;
+      }
+      const payload = {
+        type: 'chat',
+        fromUserId: ws.inboxUserId || '',
+        fromName: String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 40),
+        body,
+      };
+      if (!peer) {
+        const id = room.normalizeUserId(msg.toUserId);
+        if (id) {
+          if (!pendingChats.has(id) && pendingChats.size >= MAX_PENDING_INBOXES) {
+            const oldestKey = pendingChats.keys().next().value;
+            if (oldestKey !== undefined) pendingChats.delete(oldestKey);
+          }
+          const list = pendingChats.get(id) || [];
+          list.push(payload);
+          while (list.length > 30) list.shift();
+          pendingChats.set(id, list);
+        }
+        ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: Boolean(id) }));
+        return;
+      }
+      peer.send(JSON.stringify(payload));
+      ws.send(JSON.stringify({ type: 'chat_result', delivered: true }));
+      return;
+    }
+
+    if (msg.type === 'call_response') {
+      if (!ws.inboxUserId) return;
+      const peer = room.inboxPeer(inboxes, msg.toUserId);
+      if (peer) {
+        peer.send(
+          JSON.stringify({
+            type: 'call_response',
+            accepted: msg.accepted === true,
+            roomId: typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '',
+            fromUserId: ws.inboxUserId,
+          }),
+        );
+      }
       return;
     }
 
@@ -258,6 +366,7 @@ wss.on('connection', (ws, req) => {
     standaloneCaptions.stop();
     captions.stop();
     const roomId = ws.room;
+    room.unregisterInbox(inboxes, ws);
     const left = room.handleLeave(rooms, ws);
     console.log(`[signaling] close from=${clientIp} room=${roomId ?? '(none)'} code=${code}`);
     if (left.notifyPeers && left.room) {

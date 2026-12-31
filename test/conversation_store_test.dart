@@ -87,6 +87,32 @@ void main() {
     expect(messages.map((message) => message.body), ['A spoken message', 'A recognizedSign message']);
   });
 
+  test('fromMe flag survives reload for incoming vs outgoing messages', () async {
+    final store = ConversationStore();
+    await store.append(
+      ownerId: 'suraj006',
+      contactName: 'priya',
+      kind: 'typed',
+      body: 'Incoming hi',
+      createdAt: DateTime(2026, 12, 31, 9, 0),
+      fromMe: false,
+    );
+    await store.append(
+      ownerId: 'suraj006',
+      contactName: 'priya',
+      kind: 'typed',
+      body: 'Outgoing hello',
+      createdAt: DateTime(2026, 12, 31, 9, 1),
+      fromMe: true,
+    );
+    final reopened = ConversationStore();
+    await reopened.load();
+    final msgs = reopened.messagesFor(ownerId: 'suraj006', contactName: 'priya');
+    expect(msgs.length, 2);
+    expect(msgs[0].fromMe, isFalse);
+    expect(msgs[1].fromMe, isTrue);
+  });
+
   test('two accounts keep separate chats with the same contact', () async {
     final store = ConversationStore();
     await store.load();

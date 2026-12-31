@@ -11,18 +11,21 @@ class StoredChatMessage {
     required this.kind,
     required this.body,
     required this.createdAt,
+    this.fromMe = true,
     this.cloudId,
   });
 
   final String kind;
   final String body;
   final DateTime createdAt;
+  final bool fromMe;
   final String? cloudId;
 
   Map<String, Object> toJson() => {
     'kind': kind,
     'body': body,
     'createdAt': createdAt.toIso8601String(),
+    'fromMe': fromMe,
     // ignore: use_null_aware_elements
     if (cloudId != null) 'cloudId': cloudId!,
   };
@@ -34,6 +37,7 @@ class StoredChatMessage {
       createdAt:
           DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.now(),
+      fromMe: json['fromMe'] as bool? ?? true,
       cloudId: json['cloudId'] as String?,
     );
   }
@@ -110,11 +114,18 @@ class ConversationStore extends ChangeNotifier {
     required String kind,
     required String body,
     required DateTime createdAt,
+    bool fromMe = true,
   }) async {
     if (!isLoaded) await load();
-    final key = threadKey(ownerId, contactName);
+    final owner = ownerId.trim().toLowerCase();
+    final key = threadKey(owner, contactName);
     final list = _byContact.putIfAbsent(key, () => []);
-    final message = StoredChatMessage(kind: kind, body: body, createdAt: createdAt);
+    final message = StoredChatMessage(
+      kind: kind,
+      body: body,
+      createdAt: createdAt,
+      fromMe: fromMe,
+    );
     list.add(message);
     if (list.length > _maxPerContact) {
       list.removeRange(0, list.length - _maxPerContact);
@@ -122,13 +133,21 @@ class ConversationStore extends ChangeNotifier {
     notifyListeners();
     final sync = _syncThread(key, () async {
       final cloudId = await CloudDatabase.instance.saveMessage(
-        userId: ownerId, contactName: contactName, kind: kind,
-        body: body, createdAt: createdAt,
+        userId: owner,
+        contactName: contactName,
+        kind: kind,
+        body: body,
+        createdAt: createdAt,
+        fromMe: fromMe,
       );
       final index = list.indexOf(message);
       if (cloudId == null || index < 0 || _byContact[key] != list) return;
       list[index] = StoredChatMessage(
-        kind: kind, body: body, createdAt: createdAt, cloudId: cloudId,
+        kind: kind,
+        body: body,
+        createdAt: createdAt,
+        fromMe: fromMe,
+        cloudId: cloudId,
       );
       await _persist();
     });
@@ -141,12 +160,17 @@ class ConversationStore extends ChangeNotifier {
     required String contactName,
   }) async {
     if (!isLoaded) await load();
-    final key = threadKey(ownerId, contactName);
+    final owner = ownerId.trim().toLowerCase();
+    final key = threadKey(owner, contactName);
     _byContact.remove(key);
     notifyListeners();
-    final sync = _syncThread(key, () => CloudDatabase.instance.clearMessages(
-      userId: ownerId, contactName: contactName,
-    ));
+    final sync = _syncThread(
+      key,
+      () => CloudDatabase.instance.clearMessages(
+        userId: owner,
+        contactName: contactName,
+      ),
+    );
     await _persist();
     await sync;
   }
@@ -213,6 +237,50 @@ class ConversationStore extends ChangeNotifier {
     );
     await _persist();
     notifyListeners();
+  }
+
+  Future<void> syncFromCloud({
+    required String ownerId,
+    required List<String> contacts,
+  }) async {
+    final owner = ownerId.trim().toLowerCase();
+    if (owner.isEmpty || owner == 'demo' || owner == 'demo_user') return;
+    var changed = false;
+    for (final contactName in contacts) {
+      final remote = await CloudDatabase.instance.loadMessages(
+        userId: owner,
+        contactName: contactName,
+      );
+      if (remote.isEmpty) continue;
+      final list = _byContact.putIfAbsent(
+        threadKey(owner, contactName),
+        () => [],
+      );
+      final existingCloudIds = {
+        for (final m in list)
+          if (m.cloudId != null && m.cloudId!.isNotEmpty) m.cloudId!,
+      };
+      for (final raw in remote) {
+        final cid = raw['cloudId']?.toString();
+        if (cid != null && existingCloudIds.contains(cid)) continue;
+        final item = StoredChatMessage.fromJson(raw);
+        final duplicate = list.any(
+          (m) => m.body == item.body && m.createdAt.isAtSameMomentAs(item.createdAt),
+        );
+        if (!duplicate) {
+          list.add(item);
+          changed = true;
+        }
+      }
+      if (list.length > _maxPerContact) {
+        list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        list.removeRange(0, list.length - _maxPerContact);
+      }
+    }
+    if (changed) {
+      await _persist();
+      notifyListeners();
+    }
   }
 
   Future<void> _persist() async {

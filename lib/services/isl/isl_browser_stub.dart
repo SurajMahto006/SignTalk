@@ -17,4 +17,19 @@ class _UnsupportedIslBrowser implements IslBrowserRecognizer {
 
   @override
   IslBrowserHit? consume() => null;
+
+  @override
+  int get vocabSize => 0;
+
+  @override
+  bool startRemote(String videoElementId) => false;
+
+  @override
+  void stopRemote() {}
+
+  @override
+  IslBrowserHit? consumeRemote() => null;
+
+  @override
+  void setConfidenceThreshold(double threshold) {}
 }
