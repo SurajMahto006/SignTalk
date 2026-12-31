@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../cloud/cloud_database.dart';
 import '../gesture/gesture_detection.dart';
 import '../speech/call_audio.dart'
     if (dart.library.js_interop) '../speech/call_audio_web.dart';
@@ -18,7 +19,11 @@ enum CallConnectionState { idle, connecting, connected, failed, ended }
 
 /// WebRTC peer session with WebSocket signaling (see tools/signaling-server).
 class WebRtcCallService extends ChangeNotifier {
-  WebRtcCallService();
+  WebRtcCallService({Future<String?> Function()? tokenProvider})
+      : _tokenProvider =
+            tokenProvider ?? (() => CloudDatabase.instance.currentIdToken());
+
+  final Future<String?> Function() _tokenProvider;
 
   static String get defaultSignalingUrl =>
       WebRtcCallConfig.signalingUrlForPage();
@@ -308,6 +313,15 @@ class WebRtcCallService extends ChangeNotifier {
       return;
     }
 
+    final token = await _tokenProvider();
+    if (session != _signalingGeneration) return;
+    if (token == null || token.trim().isEmpty) {
+      _failSignaling(
+        'Sign in with a verified email, Google, or phone account to make video calls.',
+      );
+      return;
+    }
+
     try {
       await ensureRenderers();
       final uri = Uri.parse(trimmedUrl);
@@ -366,6 +380,7 @@ class WebRtcCallService extends ChangeNotifier {
         return;
       }
       if (session != _signalingGeneration) return;
+      _send({'type': 'auth', 'token': token.trim()});
       _send({
         'type': 'join',
         'room': _roomId,

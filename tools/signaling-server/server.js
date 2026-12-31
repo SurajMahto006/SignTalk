@@ -7,6 +7,7 @@ const http = require('http');
 const path = require('path');
 const WebSocket = require('ws');
 const room = require('./signaling-room');
+const { verifyFirebaseIdToken, extractRequestToken } = require('./auth');
 const { freeTierConfig, allowedCaptionOrigin } = require('./caption-config');
 const { createCaptions } = require('./gemini');
 
@@ -18,8 +19,12 @@ const staticDir = path.resolve(
 const staticEnabled = fs.existsSync(path.join(staticDir, 'index.html'));
 const rooms = new Map();
 const inboxes = new Map();
+const inboxOwners = new Map();
+const roomAccess = new Map();
 const pendingChats = new Map();
 const MAX_PENDING_INBOXES = 500;
+const AUTH_TIMEOUT_MS = 5000;
+const MAX_PREAUTH_QUEUE = 10;
 const RATE_WINDOW_MS = 10000;
 const RATE_MAX_MESSAGES = 80;
 
@@ -120,6 +125,13 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({ server, maxPayload: 256 * 1024 });
 
+function rejectUnauthenticated(ws, message = 'Authentication required', code = 4001) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'error', message }));
+    ws.close(code, message.slice(0, 120));
+  }
+}
+
 wss.on('connection', (ws, req) => {
   // Keep arbitrary websites from joining a private loopback demo.
   if (host === '127.0.0.1' && req.headers.origin &&
@@ -165,25 +177,67 @@ wss.on('connection', (ws, req) => {
 
   let msgCount = 0;
   let windowStart = Date.now();
-  ws.on('message', (raw, binary) => {
+  const authState = {
+    verified: false,
+    pending: false,
+    queue: [],
+  };
+  const authTimer = setTimeout(() => {
+    if (!authState.verified && !authState.pending) {
+      rejectUnauthenticated(ws, 'Authentication timeout');
+    }
+  }, AUTH_TIMEOUT_MS);
+
+  async function authenticateSocket(token, notifyClient = false) {
+    authState.pending = true;
+    try {
+      const verify = server.verifyIdToken || verifyFirebaseIdToken;
+      const result = await verify(token);
+      if (!result || !result.ok || typeof result.uid !== 'string' || !result.uid) {
+        authState.pending = false;
+        authState.queue.length = 0;
+        rejectUnauthenticated(ws, result?.error || 'Invalid Firebase ID token');
+        return false;
+      }
+      authState.verified = true;
+      authState.pending = false;
+      clearTimeout(authTimer);
+      ws.auth = result;
+      ws.authUid = result.uid;
+      if (notifyClient && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'authenticated', uid: result.uid }));
+      }
+      for (const item of authState.queue.splice(0)) {
+        if (ws.readyState !== WebSocket.OPEN) break;
+        handleAuthenticatedMessage(item.raw, item.binary);
+      }
+      return true;
+    } catch {
+      authState.pending = false;
+      authState.queue.length = 0;
+      rejectUnauthenticated(ws, 'Authentication failed');
+      return false;
+    }
+  }
+
+  const upgradeToken = extractRequestToken(req);
+  if (upgradeToken) {
+    authenticateSocket(upgradeToken, false);
+  }
+
+  function handleAuthenticatedMessage(raw, binary) {
     if (binary) {
       if (standalone) return standaloneCaptions.audio(raw);
       if (ws.room && peers().length === 1) captions.audio(raw);
       return;
     }
-    const now = Date.now();
-    if (now - windowStart > RATE_WINDOW_MS) {
-      windowStart = now;
-      msgCount = 0;
-    }
-    msgCount += 1;
-    if (msgCount > RATE_MAX_MESSAGES) {
-      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
-      return;
-    }
     const msg = room.parseMessage(raw);
     if (!msg || typeof msg.type !== 'string') {
       console.log(`[signaling] ignore invalid JSON from ${clientIp}`);
+      return;
+    }
+
+    if (msg.type === 'auth') {
       return;
     }
 
@@ -193,7 +247,7 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'register') {
-      const result = room.registerInbox(inboxes, ws, msg.userId);
+      const result = room.registerInbox(inboxes, ws, msg.userId, inboxOwners);
       if (result.error) {
         ws.send(JSON.stringify({ type: 'error', message: result.error }));
         return;
@@ -216,20 +270,35 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId }));
         return;
       }
+      const inviteAcl = room.recordRoomInvite(
+        roomAccess,
+        roomId,
+        ws.inboxUserId,
+        msg.toUserId,
+        ws.authUid,
+      );
+      if (inviteAcl.error) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId, error: inviteAcl.error }));
+        return;
+      }
       const fromName = String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 40);
       peer.send(
         JSON.stringify({
           type: 'incoming_call',
           fromUserId: ws.inboxUserId,
           fromName,
-          roomId,
+          roomId: inviteAcl.room,
         }),
       );
-      ws.send(JSON.stringify({ type: 'invite_result', delivered: true, roomId }));
+      ws.send(JSON.stringify({ type: 'invite_result', delivered: true, roomId: inviteAcl.room }));
       return;
     }
 
     if (msg.type === 'chat') {
+      if (!ws.inboxUserId) {
+        ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false, error: 'Register handle before messaging' }));
+        return;
+      }
       const peer = room.inboxPeer(inboxes, msg.toUserId);
       const body = typeof msg.body === 'string' ? msg.body.trim().slice(0, 500) : '';
       if (!body) {
@@ -238,8 +307,8 @@ wss.on('connection', (ws, req) => {
       }
       const payload = {
         type: 'chat',
-        fromUserId: ws.inboxUserId || '',
-        fromName: String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 40),
+        fromUserId: ws.inboxUserId,
+        fromName: String(msg.fromName || ws.inboxUserId).slice(0, 40),
         body,
       };
       if (!peer) {
@@ -264,13 +333,18 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'call_response') {
       if (!ws.inboxUserId) return;
+      const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
+      if (roomId && roomAccess.has(roomId)) {
+        const access = room.canJoinRoom(roomAccess, roomId, ws);
+        if (access.error) return;
+      }
       const peer = room.inboxPeer(inboxes, msg.toUserId);
       if (peer) {
         peer.send(
           JSON.stringify({
             type: 'call_response',
             accepted: msg.accepted === true,
-            roomId: typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '',
+            roomId,
             fromUserId: ws.inboxUserId,
           }),
         );
@@ -298,11 +372,20 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'join') {
       if (ws.room || standalone) return;
+      const access = room.canJoinRoom(roomAccess, msg.room, ws);
+      if (access.error) {
+        ws.send(JSON.stringify({ type: 'error', message: access.error }));
+        console.log(`[signaling] join denied from ${clientIp}: ${access.error}`);
+        return;
+      }
       const result = room.handleJoin(rooms, ws, msg);
       if (result.error) {
         ws.send(JSON.stringify({ type: 'error', message: result.error }));
         console.log(`[signaling] join rejected from ${clientIp}: ${result.error}`);
         return;
+      }
+      if (!ws.participantId) {
+        ws.participantId = ws.authUid;
       }
       console.log(`[signaling] join room=${result.joined} peers=${result.peers}`);
       ws.send(
@@ -355,19 +438,64 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    const sanitized = JSON.stringify({
+      ...msg,
+      from: ws.participantId || ws.authUid,
+    });
     console.log(`[signaling] relay ${msg.type} room=${ws.room}`);
     for (const peer of room.peersInRoom(rooms, ws.room, ws)) {
-      peer.send(raw.toString());
+      peer.send(sanitized);
     }
+  }
+
+  ws.on('message', (raw, binary) => {
+    const now = Date.now();
+    if (now - windowStart > RATE_WINDOW_MS) {
+      windowStart = now;
+      msgCount = 0;
+    }
+    msgCount += 1;
+    if (msgCount > RATE_MAX_MESSAGES) {
+      ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' }));
+      return;
+    }
+
+    if (!authState.verified) {
+      if (authState.pending) {
+        if (authState.queue.length >= MAX_PREAUTH_QUEUE) {
+          rejectUnauthenticated(ws, 'Too many pre-auth messages');
+          return;
+        }
+        authState.queue.push({ raw, binary });
+        return;
+      }
+      if (binary) {
+        rejectUnauthenticated(ws, 'Authentication required');
+        return;
+      }
+      const msg = room.parseMessage(raw);
+      if (!msg || msg.type !== 'auth') {
+        rejectUnauthenticated(ws, 'Authentication required');
+        return;
+      }
+      authenticateSocket(msg.token, true);
+      return;
+    }
+
+    handleAuthenticatedMessage(raw, binary);
   });
 
   ws.on('close', (code) => {
+    clearTimeout(authTimer);
     standalone = false;
     standaloneCaptions.stop();
     captions.stop();
     const roomId = ws.room;
     room.unregisterInbox(inboxes, ws);
     const left = room.handleLeave(rooms, ws);
+    if (left.room && left.peers === 0) {
+      roomAccess.delete(left.room);
+    }
     console.log(`[signaling] close from=${clientIp} room=${roomId ?? '(none)'} code=${code}`);
     if (left.notifyPeers && left.room) {
       for (const peer of room.peersInRoom(rooms, left.room, ws)) {
@@ -383,6 +511,8 @@ wss.on('connection', (ws, req) => {
     console.log(`[signaling] socket error from ${clientIp}: ${err.message}`);
   });
 });
+
+server.verifyIdToken = verifyFirebaseIdToken;
 
 module.exports = server;
 if (require.main === module) server.listen(port, host, () => {

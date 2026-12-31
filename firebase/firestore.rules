@@ -16,17 +16,20 @@ service cloud.firestore {
     }
 
     match /handles/{handle} {
-      allow get: if true;
+      allow get: if signedIn() && (
+        resource == null || resource.data.uid == request.auth.uid
+      );
       allow list: if false;
       allow create: if signedIn()
+        && handle.matches('^[a-z0-9_.]{3,32}$')
         && request.resource.data.keys().hasOnly(['uid', 'email'])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.email is string
         && !exists(/databases/$(database)/documents/handles/$(handle));
       allow update: if signedIn()
-        && request.resource.data.keys().hasOnly(['uid', 'email'])
         && resource.data.uid == request.auth.uid
-        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && request.resource.data.uid == resource.data.uid
         && request.resource.data.email is string;
       allow delete: if false;
     }
@@ -35,12 +38,12 @@ service cloud.firestore {
       allow get: if signedIn() && (
         request.auth.token.email == userId + '@signtalk.app'
         || resource.data.authUid == request.auth.uid
-        || resource.data.email == request.auth.token.email
-        || resource.data.phone == request.auth.token.phone_number
+        || (request.auth.token.email != null && resource.data.email == request.auth.token.email)
+        || (request.auth.token.phone_number != null && resource.data.phone == request.auth.token.phone_number)
       );
       allow list: if signedIn() && (
         resource.data.authUid == request.auth.uid
-        || resource.data.phone == request.auth.token.phone_number
+        || (request.auth.token.phone_number != null && resource.data.phone == request.auth.token.phone_number)
       );
       allow create: if signedIn()
         && userId.matches('^[a-z0-9_.]{3,32}$')

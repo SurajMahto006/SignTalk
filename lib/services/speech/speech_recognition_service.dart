@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import '../cloud/cloud_database.dart';
 import '../webrtc/webrtc_call_config.dart';
 import 'gemini_speech_stub.dart' if (dart.library.js_interop) 'gemini_speech_web.dart';
 
@@ -11,12 +12,17 @@ import 'gemini_speech_stub.dart' if (dart.library.js_interop) 'gemini_speech_web
 ///
 /// See [../speech/BROWSER_SPEECH_LIMITATIONS.md] for browser constraints.
 class SpeechRecognitionService {
-  SpeechRecognitionService({SpeechToText? speechToText})
-      : _speech = speechToText ?? SpeechToText();
+  SpeechRecognitionService({
+    SpeechToText? speechToText,
+    Future<String?> Function()? tokenProvider,
+  })  : _speech = speechToText ?? SpeechToText(),
+        _tokenProvider =
+            tokenProvider ?? (() => CloudDatabase.instance.currentIdToken());
 
   // speech_to_text retains its first status/error callbacks on its singleton.
   static final _engineOwners = Expando<SpeechRecognitionService>();
   final SpeechToText _speech;
+  final Future<String?> Function() _tokenProvider;
   final GeminiSpeech _gemini = GeminiSpeech();
   bool useGemini = true;
 
@@ -104,10 +110,22 @@ class SpeechRecognitionService {
     if (useGemini) {
       if (_listening) return;
       final generation = ++_generation;
+      final token = await _tokenProvider();
+      if (generation != _generation || _userPaused) return;
+      if (token == null || token.trim().isEmpty) {
+        useGemini = false;
+        _fallbackActive = true;
+        _emitStatus('Sign in for Gemini captions; using browser recognition…');
+        await startListening();
+        return;
+      }
       _listening = true;
       _listeningController.add(true);
       _emitStatus('Connecting to Gemini…');
-      await _gemini.start(WebRtcCallConfig.signalingUrlForPage(), (type, value) {
+      await _gemini.start(
+        WebRtcCallConfig.signalingUrlForPage(),
+        token.trim(),
+        (type, value) {
         if (!_listening || generation != _generation) return;
         if (type == 'ready') { _lastPermissionGranted = true; _emitStatus('Listening with Gemini…'); }
         if (type == 'partial') _partialController.add(value);

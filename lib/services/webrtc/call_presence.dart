@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../cloud/cloud_database.dart';
 import 'webrtc_call_config.dart';
 
 /// Letters and digits only, so two phones agree on the same person.
@@ -13,7 +15,17 @@ String callUserKey(String raw) {
   return clean.length > 32 ? clean.substring(0, 32) : clean;
 }
 
-/// One private room for this pair. Same result no matter who calls.
+/// Cryptographically random room ID for outgoing calls (prevents predictable room guessing).
+String newCallRoomId() {
+  final rng = Random.secure();
+  final hex = List<String>.generate(
+    16,
+    (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+  return 'call-$hex';
+}
+
+/// Deterministic room helper kept for legacy compatibility.
 String callRoomFor(String a, String b) {
   final parts = [callUserKey(a), callUserKey(b)]..sort();
   final room = 'c-${parts[0]}-${parts[1]}';
@@ -46,12 +58,18 @@ class IncomingCall {
 
 /// Stays connected so this phone can ring, and so it can ring someone else.
 class CallPresence {
+  CallPresence({Future<String?> Function()? tokenProvider})
+      : _tokenProvider =
+            tokenProvider ?? (() => CloudDatabase.instance.currentIdToken());
+
+  final Future<String?> Function() _tokenProvider;
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _sub;
   Timer? _retry;
   Timer? _pingTimer;
   String? _userId;
   bool _stopped = true;
+  int _generation = 0;
   Completer<bool>? _inviteWait;
   Completer<({bool delivered, bool queued})>? _chatWait;
 
@@ -68,12 +86,14 @@ class CallPresence {
     final id = callUserKey(userId);
     if (!_stopped && _userId == id && _channel != null) return;
     _stopped = false;
+    _generation++;
     _userId = id;
-    _open();
+    unawaited(_open());
   }
 
   void stop() {
     _stopped = true;
+    _generation++;
     _retry?.cancel();
     _retry = null;
     _pingTimer?.cancel();
@@ -161,12 +181,24 @@ class CallPresence {
     });
   }
 
-  void _open() {
+  Future<void> _open() async {
     if (_stopped || _userId == null) return;
+    final session = _generation;
+    final userId = _userId!;
     unawaited(_sub?.cancel());
     try {
       _channel?.sink.close();
     } catch (_) {}
+    _channel = null;
+
+    final token = await _tokenProvider();
+    if (_stopped || session != _generation || _userId != userId) return;
+    if (token == null || token.trim().isEmpty) {
+      if (kDebugMode) {
+        debugPrint('[CallPresence] Skipping connection: missing Firebase ID token');
+      }
+      return;
+    }
     try {
       final uri = Uri.parse(WebRtcCallConfig.signalingUrlForPage());
       _channel = WebSocketChannel.connect(uri);
@@ -175,7 +207,8 @@ class CallPresence {
         onError: (_) => _scheduleRetry(),
         onDone: _scheduleRetry,
       );
-      _send({'type': 'register', 'userId': _userId});
+      _send({'type': 'auth', 'token': token.trim()});
+      _send({'type': 'register', 'userId': userId});
       _pingTimer?.cancel();
       _pingTimer = Timer.periodic(
         const Duration(seconds: 25),
@@ -190,7 +223,7 @@ class CallPresence {
   void _scheduleRetry() {
     if (_stopped) return;
     _retry?.cancel();
-    _retry = Timer(const Duration(seconds: 2), _open);
+    _retry = Timer(const Duration(seconds: 2), () => unawaited(_open()));
   }
 
   void _onMessage(dynamic raw) {

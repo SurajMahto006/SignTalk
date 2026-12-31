@@ -290,15 +290,13 @@ class _MainShellState extends State<MainShell> {
     String? peerUserId,
     String? roomId,
   }) {
-    final me =
-        SignTalkScope.of(context).authService.currentUser?.userId ?? 'me';
     final peer = peerUserId ?? _resolvePeerUserId(contactName);
     setState(() {
       _activeTool = null;
       _chatContact = contactName;
       _contactName = contactName;
       _peerUserId = peer;
-      _callRoomId = roomId ?? callRoomFor(me, peer);
+      _callRoomId = roomId ?? newCallRoomId();
       _outgoingCall = outgoing;
       _selectedIndex = 2;
       _incoming = null;

@@ -67,18 +67,23 @@ test('server CallPresence handles register, queued offline chat, invite, and rej
   const { once } = require('node:events');
   const WebSocket = require('ws');
   const server = require('../server');
+  const { signTestFirebaseToken, installTestVerifier } = require('./token-helper');
+  const restoreVerifier = installTestVerifier(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const url = 'ws://127.0.0.1:' + server.address().port;
   const sockets = [];
   t.after(() => {
     for (const s of sockets) s.terminate();
+    restoreVerifier();
     server.close();
   });
 
   const alice = new WebSocket(url, { origin: 'http://localhost:8765' });
   sockets.push(alice);
   await once(alice, 'open');
+  alice.send(JSON.stringify({ type: 'auth', token: signTestFirebaseToken('uid-alice') }));
+  await once(alice, 'message');
 
   // Unregistered invite must fail cleanly without spoofing
   alice.send(JSON.stringify({ type: 'invite', toUserId: 'bob01', roomId: 'c-alice-bob01' }));
@@ -100,6 +105,7 @@ test('server CallPresence handles register, queued offline chat, invite, and rej
   await once(bob, 'open');
   const bobMsgs = [];
   bob.on('message', (raw) => bobMsgs.push(JSON.parse(raw)));
+  bob.send(JSON.stringify({ type: 'auth', token: signTestFirebaseToken('uid-bob') }));
   bob.send(JSON.stringify({ type: 'register', userId: 'bob01' }));
   await new Promise((r) => setTimeout(r, 80));
   assert.ok(bobMsgs.some((m) => m.type === 'registered'));

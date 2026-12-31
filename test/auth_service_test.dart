@@ -96,5 +96,22 @@ void main() {
       expect(badLogin.message, contains('Incorrect password'));
       expect(auth.isAuthenticated, isFalse);
     });
+
+    test('Never persists passwords in SharedPreferences and scrubs legacy credential store', () async {
+      SharedPreferences.setMockInitialValues({
+        'st_user_credentials_v1': '{"alice":"plaintext_leak"}',
+      });
+      final auth = AuthService.instance;
+      await auth.load();
+      await auth.register(
+        userId: 'privacy_check',
+        name: 'Privacy Check',
+        password: 'SecretPassword123',
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('st_user_credentials_v1'), isNull);
+      expect(prefs.getString('st_registered_users_v1'), isNot(contains('SecretPassword123')));
+    });
   });
 }

@@ -65,6 +65,18 @@ class CloudDatabase extends ChangeNotifier {
   bool _canSync(String userId) =>
       ready && userId.trim().toLowerCase() != FirebaseConfig.guestUserId;
 
+  Future<String?> currentIdToken({bool forceRefresh = false}) async {
+    if (!ready) return null;
+    try {
+      return await FirebaseAuth.instance.currentUser?.getIdToken(forceRefresh);
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] ID token fetch failed: $error');
+      }
+      return null;
+    }
+  }
+
   DocumentReference<Map<String, dynamic>> _userDoc(String userId) {
     return FirebaseFirestore.instance
         .collection('users')
@@ -100,14 +112,6 @@ class CloudDatabase extends ChangeNotifier {
     }
     final createdAt = DateTime.now().toIso8601String();
     try {
-      final taken = await _handleDoc(cleaned).get();
-      if (taken.exists) {
-        return CloudSignIn(
-          success: false,
-          message:
-              'User ID "@$cleaned" is already taken. Please choose another one.',
-        );
-      }
       final credential = await FirebaseAuth.instance
           .createUserWithEmailAndPassword(email: inbox, password: password);
       final uid = credential.user?.uid;
@@ -136,9 +140,12 @@ class CloudDatabase extends ChangeNotifier {
           await credential.user?.delete();
         } catch (_) {}
         notifyListeners();
-        return const CloudSignIn(
+        final taken = error.toString().contains('permission-denied');
+        return CloudSignIn(
           success: false,
-          message: 'Could not save account profile online. Please try again.',
+          message: taken
+              ? 'User ID "@$cleaned" is already taken. Please choose another one.'
+              : 'Could not save account profile online. Please try again.',
         );
       }
       notifyListeners();
@@ -189,6 +196,14 @@ class CloudDatabase extends ChangeNotifier {
         }),
       );
     } on FirebaseAuthException catch (error) {
+      if (!cleaned.contains('@') &&
+          (error.code == 'user-not-found' || error.code == 'invalid-credential')) {
+        return const CloudSignIn(
+          success: false,
+          message:
+              'Sign in with the email address you registered with (handle-only lookup is disabled to protect email privacy).',
+        );
+      }
       return _failedSignIn(error, userId: cleaned, emailAccount: cleaned.contains('@'));
     } catch (error) {
       lastError = error.toString();
@@ -204,15 +219,6 @@ class CloudDatabase extends ChangeNotifier {
   Future<String> _emailForSignIn(String identifier) async {
     final trimmed = identifier.trim().toLowerCase();
     if (trimmed.contains('@')) return trimmed;
-    try {
-      final handle = await _handleDoc(trimmed).get();
-      final stored = handle.data()?['email'] as String?;
-      if (stored != null && stored.contains('@')) return stored;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[CloudDatabase] Handle lookup failed: $error');
-      }
-    }
     return FirebaseConfig.emailForUserId(trimmed);
   }
 
@@ -508,10 +514,22 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
-  Future<String?> updatePassword(String newPassword) async {
-    if (!ready) return null;
+  Future<String?> updatePasswordWithCurrent({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (!ready) return 'Cloud sign-in is not available.';
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || user.email == null) {
+      return 'Re-sign in before changing your password.';
+    }
     try {
-      await FirebaseAuth.instance.currentUser?.updatePassword(newPassword);
+      final cred = EmailAuthProvider.credential(
+        email: user.email!,
+        password: currentPassword,
+      );
+      await user.reauthenticateWithCredential(cred);
+      await user.updatePassword(newPassword);
       return null;
     } on FirebaseAuthException catch (error) {
       return error.message ?? 'Could not update the password.';

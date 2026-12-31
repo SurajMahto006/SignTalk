@@ -86,15 +86,93 @@ function normalizeUserId(userId) {
   return clean;
 }
 
-function registerInbox(inboxes, ws, userId) {
+function registerInbox(inboxes, ws, userId, inboxOwners = null) {
   const id = normalizeUserId(userId);
   if (!id) return { error: 'Invalid user id' };
+  const existingWs = inboxes.get(id);
+  if (
+    existingWs &&
+    existingWs !== ws &&
+    existingWs.readyState === 1 &&
+    existingWs.authUid &&
+    ws.authUid &&
+    existingWs.authUid !== ws.authUid
+  ) {
+    return { error: 'User ID is already active under another account' };
+  }
+  if (inboxOwners && ws.authUid) {
+    const ownerUid = inboxOwners.get(id);
+    if (ownerUid && ownerUid !== ws.authUid) {
+      return { error: 'User ID belongs to another account' };
+    }
+    if (!ownerUid && inboxOwners.size >= 5000) {
+      const oldest = inboxOwners.keys().next().value;
+      if (oldest !== undefined) inboxOwners.delete(oldest);
+    }
+    inboxOwners.set(id, ws.authUid);
+  }
   if (ws.inboxUserId && inboxes.get(ws.inboxUserId) === ws) {
     inboxes.delete(ws.inboxUserId);
   }
   ws.inboxUserId = id;
   inboxes.set(id, ws);
   return { ok: true, userId: id };
+}
+
+function recordRoomInvite(roomAccess, roomId, fromUserId, toUserId, creatorUid) {
+  const validated = validateRoomId(roomId);
+  if (!validated.ok) return { error: validated.message };
+  const id = validated.room;
+  const fromHandle = normalizeUserId(fromUserId);
+  const toHandle = normalizeUserId(toUserId);
+  if (!fromHandle || !toHandle) return { error: 'Invalid user id' };
+
+  const existing = roomAccess.get(id);
+  if (existing) {
+    const authorized =
+      (creatorUid && existing.uids.has(creatorUid)) ||
+      existing.handles.has(fromHandle);
+    if (!authorized) {
+      return { error: 'Not authorized for this call room' };
+    }
+    existing.handles.add(fromHandle);
+    existing.handles.add(toHandle);
+    if (creatorUid) existing.uids.add(creatorUid);
+    return { ok: true, room: id };
+  }
+
+  if (roomAccess.size >= 1000) {
+    const oldest = roomAccess.keys().next().value;
+    if (oldest !== undefined) roomAccess.delete(oldest);
+  }
+  roomAccess.set(id, {
+    handles: new Set([fromHandle, toHandle]),
+    uids: new Set(creatorUid ? [creatorUid] : []),
+  });
+  return { ok: true, room: id };
+}
+
+function canJoinRoom(roomAccess, roomId, ws) {
+  const validated = validateRoomId(roomId);
+  if (!validated.ok) return { error: validated.message };
+  const id = validated.room;
+  const acl = roomAccess.get(id);
+  if (acl) {
+    const byUid = ws.authUid && acl.uids.has(ws.authUid);
+    const byHandle = ws.inboxUserId && acl.handles.has(ws.inboxUserId);
+    if (!byUid && !byHandle) {
+      return { error: 'Not authorized for this call room' };
+    }
+    if (ws.authUid) acl.uids.add(ws.authUid);
+    return { ok: true, room: id };
+  }
+  const pairMatch = /^c-([a-z0-9]{2,32})-([a-z0-9]{2,32})$/.exec(id);
+  if (pairMatch) {
+    if (!ws.inboxUserId || (ws.inboxUserId !== pairMatch[1] && ws.inboxUserId !== pairMatch[2])) {
+      return { error: 'Not authorized for this pair room' };
+    }
+  }
+  return { ok: true, room: id };
 }
 
 function unregisterInbox(inboxes, ws) {
@@ -123,4 +201,6 @@ module.exports = {
   registerInbox,
   unregisterInbox,
   inboxPeer,
+  recordRoomInvite,
+  canJoinRoom,
 };

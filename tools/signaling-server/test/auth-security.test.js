@@ -1,0 +1,133 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const WebSocket = require('ws');
+const server = require('../server');
+const { verifyFirebaseIdToken } = require('../auth');
+const {
+  publicKey,
+  signTestFirebaseToken,
+  installTestVerifier,
+} = require('./token-helper');
+
+test('verifyFirebaseIdToken validates RS256 signatures and rejects invalid claims', async () => {
+  const opts = {
+    projectId: 'signtalk-bcdf6',
+    getPublicKeys: async () => ({ 'test-kid-1': publicKey }),
+  };
+
+  const valid = signTestFirebaseToken('uid-alice');
+  const ok = await verifyFirebaseIdToken(valid, opts);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.uid, 'uid-alice');
+
+  const expired = signTestFirebaseToken('uid-alice', {
+    payload: { exp: Math.floor(Date.now() / 1000) - 60 },
+  });
+  assert.equal((await verifyFirebaseIdToken(expired, opts)).ok, false);
+
+  const wrongAud = signTestFirebaseToken('uid-alice', {
+    payload: { aud: 'other-project' },
+  });
+  assert.equal((await verifyFirebaseIdToken(wrongAud, opts)).ok, false);
+
+  const wrongIss = signTestFirebaseToken('uid-alice', {
+    payload: { iss: 'https://evil.example/signtalk-bcdf6' },
+  });
+  assert.equal((await verifyFirebaseIdToken(wrongIss, opts)).ok, false);
+
+  const tampered = valid.slice(0, -4) + 'AAAA';
+  assert.equal((await verifyFirebaseIdToken(tampered, opts)).ok, false);
+
+  assert.equal((await verifyFirebaseIdToken('not-a-jwt', opts)).ok, false);
+});
+
+test('signaling rejects unauthenticated requests, prevents impersonation and unauthorized room access', async (t) => {
+  const restore = installTestVerifier(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port;
+  const sockets = [];
+  t.after(() => {
+    for (const s of sockets) s.terminate();
+    restore();
+    server.close();
+  });
+
+  // 1. Unauthenticated client trying to join or register is rejected & closed (4001)
+  const unauth = new WebSocket(url, { origin: 'http://localhost:8765' });
+  sockets.push(unauth);
+  await once(unauth, 'open');
+  unauth.send(JSON.stringify({ type: 'register', userId: 'victim01' }));
+  const [errRaw] = await once(unauth, 'message');
+  assert.equal(JSON.parse(errRaw).type, 'error');
+  assert.match(JSON.parse(errRaw).message, /Authentication required/i);
+  const [closeCode] = await once(unauth, 'close');
+  assert.equal(closeCode, 4001);
+
+  // 2. Invalid JWT is rejected with 4001
+  const badAuth = new WebSocket(url, { origin: 'http://localhost:8765' });
+  sockets.push(badAuth);
+  await once(badAuth, 'open');
+  badAuth.send(JSON.stringify({ type: 'auth', token: 'invalid.jwt.token' }));
+  const [badErr] = await once(badAuth, 'message');
+  assert.equal(JSON.parse(badErr).type, 'error');
+  const [badClose] = await once(badAuth, 'close');
+  assert.equal(badClose, 4001);
+
+  // 3. Authenticated Alice and Bob connect
+  async function connectAuthed(uid) {
+    const ws = new WebSocket(url, { origin: 'http://localhost:8765' });
+    sockets.push(ws);
+    await once(ws, 'open');
+    ws.msgs = [];
+    ws.on('message', (raw) => ws.msgs.push(JSON.parse(raw)));
+    ws.send(JSON.stringify({ type: 'auth', token: signTestFirebaseToken(uid) }));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(ws.msgs.some((m) => m.type === 'authenticated' && m.uid === uid));
+    return ws;
+  }
+
+  const alice = await connectAuthed('uid-alice-sec');
+  const bob = await connectAuthed('uid-bob-sec');
+  const eve = await connectAuthed('uid-eve-sec');
+
+  alice.send(JSON.stringify({ type: 'register', userId: 'alicesec' }));
+  bob.send(JSON.stringify({ type: 'register', userId: 'bobsec' }));
+  await new Promise((r) => setTimeout(r, 50));
+
+  // 4. Eve cannot steal Alice's registered handle
+  eve.send(JSON.stringify({ type: 'register', userId: 'alicesec' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(eve.msgs.some((m) => m.type === 'error' && /another account/i.test(m.message)));
+
+  // 5. Eve cannot send chat before registering a handle
+  eve.send(JSON.stringify({ type: 'chat', toUserId: 'bobsec', body: 'Spoof' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(eve.msgs.some((m) => m.type === 'chat_result' && m.delivered === false && m.queued === false));
+  assert.equal(bob.msgs.some((m) => m.type === 'chat' && m.body === 'Spoof'), false);
+
+  // Register Eve cleanly
+  eve.send(JSON.stringify({ type: 'register', userId: 'evesec' }));
+  await new Promise((r) => setTimeout(r, 40));
+
+  // 6. Alice invites Bob to a private room; Eve cannot join that room or legacy pair room
+  alice.send(JSON.stringify({ type: 'invite', toUserId: 'bobsec', roomId: 'call-secret-room-1' }));
+  await new Promise((r) => setTimeout(r, 40));
+
+  eve.send(JSON.stringify({ type: 'join', room: 'call-secret-room-1', participantId: 'fake' }));
+  eve.send(JSON.stringify({ type: 'join', room: 'c-alicesec-bobsec', participantId: 'fake' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(eve.msgs.some((m) => m.type === 'error' && /Not authorized/i.test(m.message)));
+  assert.equal(eve.msgs.some((m) => m.type === 'joined'), false);
+
+  // 7. Bob joins authorized room and receives Alice's offer stamped with Alice's server participantId
+  alice.send(JSON.stringify({ type: 'join', room: 'call-secret-room-1', participantId: 'p-alice' }));
+  bob.send(JSON.stringify({ type: 'join', room: 'call-secret-room-1', participantId: 'p-bob' }));
+  await new Promise((r) => setTimeout(r, 50));
+  alice.send(JSON.stringify({ type: 'offer', sdp: { type: 'offer', sdp: 'v=0' }, from: 'spoofed-id' }));
+  await new Promise((r) => setTimeout(r, 50));
+  const relayed = bob.msgs.find((m) => m.type === 'offer');
+  assert.ok(relayed);
+  assert.equal(relayed.from, 'p-alice');
+});
