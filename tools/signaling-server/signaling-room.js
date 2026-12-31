@@ -81,7 +81,7 @@ function canRelay(msg) {
 
 function normalizeUserId(userId) {
   if (typeof userId !== 'string') return null;
-  const clean = userId.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const clean = userId.trim().toLowerCase().replace(/[^a-z0-9_.]/g, '');
   if (clean.length < 2 || clean.length > 32) return null;
   return clean;
 }
@@ -166,9 +166,10 @@ function canJoinRoom(roomAccess, roomId, ws) {
     if (ws.authUid) acl.uids.add(ws.authUid);
     return { ok: true, room: id };
   }
-  const pairMatch = /^c-([a-z0-9]{2,32})-([a-z0-9]{2,32})$/.exec(id);
+  const pairMatch = /^c-([a-z0-9_]{2,32})-([a-z0-9_]{2,32})$/.exec(id);
   if (pairMatch) {
-    if (!ws.inboxUserId || (ws.inboxUserId !== pairMatch[1] && ws.inboxUserId !== pairMatch[2])) {
+    const handleKey = ws.inboxUserId ? ws.inboxUserId.replace(/\./g, '_') : null;
+    if (!handleKey || (handleKey !== pairMatch[1] && handleKey !== pairMatch[2])) {
       return { error: 'Not authorized for this pair room' };
     }
   }

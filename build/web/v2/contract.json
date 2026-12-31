@@ -1,0 +1,52 @@
+{
+  "contract_version": "2.0.0",
+  "pose_indexes": [0, 2, 5, 11, 12, 13, 14],
+  "hand_indexes": [0, 4, 5, 8, 9, 12, 13, 16, 17, 20],
+  "shoulder_local_indices": [3, 4],
+  "num_pose_joints": 7,
+  "num_hand_joints_per_hand": 10,
+  "num_joints": 27,
+  "target_frames": 32,
+  "channels_per_joint": 5,
+  "feature_dim": 135,
+  "channel_layout": ["x", "y", "dx", "dy", "joint_valid"],
+  "thresholds": {
+    "pose_visibility_min": 0.25,
+    "hand_confidence_min": 0.30,
+    "min_shoulder_dist_iso": 0.02,
+    "min_valid_shoulder_frames": 3,
+    "zero_sentinel_epsilon": 1e-7,
+    "max_wrist_match_dist_iso": 0.48,
+    "min_segment_frames": 8,
+    "min_segment_duration_ms": 300,
+    "min_positive_hand_frames": 4
+  },
+  "segmentation": {
+    "active_speed_iso_per_sec": 0.18,
+    "wrist_raise_margin_iso": 0.35,
+    "merge_gap_ms": 250,
+    "pad_pre_ms": 180,
+    "pad_post_ms": 180
+  },
+  "extractors": {
+    "mediapipe_holistic_include_v1": {
+      "description": "AI4Bharat OpenHands/INCLUDE offline MediaPipe Holistic extractor storing 75 keypoints with vid_shape=(1080, 1920). Raw videos and exact scaling source are absent locally; unswapping x/1080 and y/1920 onto (1920, 1080) is empirically inferred from bone isotropy (palm V/H ratio 2.818 -> 0.946).",
+      "coordinate_correction_basis": "empirical_geometric_inference_without_raw_video",
+      "raw_x_scale": 1080,
+      "raw_y_scale": 1920,
+      "true_frame_width": 1920,
+      "true_frame_height": 1080,
+      "hand_assignment": "holistic_slot",
+      "hand_confidence_semantics": "binary_1_or_0",
+      "pose_confidence_semantics": "holistic_visibility_0_to_1",
+      "timestamps_real": false
+    },
+    "mediapipe_tasks_dual_v1": {
+      "description": "Browser @mediapipe/tasks-vision dual-model PoseLandmarker + HandLandmarker pipeline on live RGB canvas.",
+      "hand_assignment": "wrist_proximity_then_handedness",
+      "hand_confidence_semantics": "handedness_score_0_to_1",
+      "pose_confidence_semantics": "pose_visibility_0_to_1",
+      "timestamps_real": true
+    }
+  }
+}

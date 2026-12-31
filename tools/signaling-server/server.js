@@ -7,7 +7,12 @@ const http = require('http');
 const path = require('path');
 const WebSocket = require('ws');
 const room = require('./signaling-room');
-const { verifyFirebaseIdToken, extractRequestToken } = require('./auth');
+const {
+  verifyFirebaseIdToken,
+  verifyHandleOwnership,
+  hasQueryToken,
+  extractRequestToken,
+} = require('./auth');
 const { freeTierConfig, allowedCaptionOrigin } = require('./caption-config');
 const { createCaptions } = require('./gemini');
 
@@ -139,6 +144,10 @@ wss.on('connection', (ws, req) => {
     ws.close(1008, 'Untrusted origin');
     return;
   }
+  if (hasQueryToken(req)) {
+    rejectUnauthenticated(ws, 'Tokens are not permitted in URL query strings');
+    return;
+  }
   const clientIp = req.socket.remoteAddress;
   console.log(`[signaling] connect from ${clientIp}`);
 
@@ -177,6 +186,7 @@ wss.on('connection', (ws, req) => {
 
   let msgCount = 0;
   let windowStart = Date.now();
+  let registerPending = null;
   const authState = {
     verified: false,
     pending: false,
@@ -204,12 +214,13 @@ wss.on('connection', (ws, req) => {
       clearTimeout(authTimer);
       ws.auth = result;
       ws.authUid = result.uid;
+      ws.authToken = typeof token === 'string' ? token.trim() : null;
       if (notifyClient && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'authenticated', uid: result.uid }));
       }
       for (const item of authState.queue.splice(0)) {
         if (ws.readyState !== WebSocket.OPEN) break;
-        handleAuthenticatedMessage(item.raw, item.binary);
+        dispatchAuthenticated(item.raw, item.binary);
       }
       return true;
     } catch {
@@ -225,7 +236,26 @@ wss.on('connection', (ws, req) => {
     authenticateSocket(upgradeToken, false);
   }
 
+  function dispatchAuthenticated(raw, binary) {
+    if (registerPending) {
+      const next = registerPending.then(() => handleAuthenticatedMessage(raw, binary));
+      const queued = next.finally(() => {
+        if (registerPending === queued) registerPending = null;
+      });
+      registerPending = queued;
+      return;
+    }
+    const maybe = handleAuthenticatedMessage(raw, binary);
+    if (maybe && typeof maybe.then === 'function') {
+      const pending = maybe.finally(() => {
+        if (registerPending === pending) registerPending = null;
+      });
+      registerPending = pending;
+    }
+  }
+
   function handleAuthenticatedMessage(raw, binary) {
+    if (ws.readyState !== WebSocket.OPEN) return;
     if (binary) {
       if (standalone) return standaloneCaptions.audio(raw);
       if (ws.room && peers().length === 1) captions.audio(raw);
@@ -247,16 +277,37 @@ wss.on('connection', (ws, req) => {
     }
 
     if (msg.type === 'register') {
-      const result = room.registerInbox(inboxes, ws, msg.userId, inboxOwners);
-      if (result.error) {
-        ws.send(JSON.stringify({ type: 'error', message: result.error }));
-        return;
-      }
-      ws.send(JSON.stringify({ type: 'registered', userId: result.userId }));
-      const waiting = pendingChats.get(result.userId) || [];
-      pendingChats.delete(result.userId);
-      for (const item of waiting) ws.send(JSON.stringify(item));
-      return;
+      return (async () => {
+        const candidateId = room.normalizeUserId(msg.userId);
+        if (!candidateId) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid user id' }));
+          return;
+        }
+        const verifyOwner = server.verifyHandleOwner || verifyHandleOwnership;
+        const ownership = await verifyOwner({
+          handle: candidateId,
+          uid: ws.authUid,
+          idToken: ws.authToken,
+          email: ws.auth?.email || null,
+        });
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!ownership || !ownership.ok) {
+          ws.send(JSON.stringify({
+            type: 'error',
+            message: ownership?.error || 'Handle does not belong to your verified Firebase account',
+          }));
+          return;
+        }
+        const result = room.registerInbox(inboxes, ws, candidateId, inboxOwners);
+        if (result.error) {
+          ws.send(JSON.stringify({ type: 'error', message: result.error }));
+          return;
+        }
+        ws.send(JSON.stringify({ type: 'registered', userId: result.userId }));
+        const waiting = pendingChats.get(result.userId) || [];
+        pendingChats.delete(result.userId);
+        for (const item of waiting) ws.send(JSON.stringify(item));
+      })();
     }
 
     if (msg.type === 'invite') {
@@ -482,11 +533,12 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
-    handleAuthenticatedMessage(raw, binary);
+    dispatchAuthenticated(raw, binary);
   });
 
   ws.on('close', (code) => {
     clearTimeout(authTimer);
+    ws.authToken = null;
     standalone = false;
     standaloneCaptions.stop();
     captions.stop();
@@ -513,6 +565,7 @@ wss.on('connection', (ws, req) => {
 });
 
 server.verifyIdToken = verifyFirebaseIdToken;
+server.verifyHandleOwner = verifyHandleOwnership;
 
 module.exports = server;
 if (require.main === module) server.listen(port, host, () => {

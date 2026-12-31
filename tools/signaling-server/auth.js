@@ -144,22 +144,108 @@ async function verifyFirebaseIdToken(
   };
 }
 
+function fetchFirestoreHandle({ handle, idToken, projectId = DEFAULT_PROJECT_ID }) {
+  const url =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/(default)/documents/handles/${encodeURIComponent(handle)}`;
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        timeout: 8000,
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          let body = null;
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          } catch {
+            body = null;
+          }
+          resolve({ status: res.statusCode, body });
+        });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Firestore handle lookup timed out'));
+    });
+    req.on('error', reject);
+  });
+}
+
+async function verifyHandleOwnership({
+  handle,
+  uid,
+  idToken,
+  email = null,
+  projectId = DEFAULT_PROJECT_ID,
+  fetchHandleDoc = fetchFirestoreHandle,
+}) {
+  if (typeof handle !== 'string' || !/^[a-z0-9_.]{3,32}$/.test(handle)) {
+    return { ok: false, error: 'Handle must be 3-32 valid characters' };
+  }
+  if (typeof uid !== 'string' || !uid || typeof idToken !== 'string' || !idToken) {
+    return { ok: false, error: 'Missing verified Firebase identity' };
+  }
+
+  let res;
+  try {
+    res = await fetchHandleDoc({ handle, idToken, projectId });
+  } catch {
+    return { ok: false, error: 'Could not verify persistent handle ownership' };
+  }
+
+  if (res && res.status === 200) {
+    const ownerUid = res.body?.fields?.uid?.stringValue;
+    if (typeof ownerUid === 'string' && ownerUid === uid) {
+      return { ok: true, ownerUid };
+    }
+    return { ok: false, error: 'Handle belongs to another account' };
+  }
+
+  if (res && res.status === 403) {
+    return { ok: false, error: 'Handle belongs to another account' };
+  }
+
+  if (res && res.status === 404) {
+    if (
+      typeof email === 'string' &&
+      email.toLowerCase() === `${handle}@signtalk.app`
+    ) {
+      return { ok: true, ownerUid: uid };
+    }
+    return { ok: false, error: 'Handle is not registered to your account' };
+  }
+
+  return { ok: false, error: 'Could not verify persistent handle ownership' };
+}
+
+function hasQueryToken(req) {
+  try {
+    const url = new URL(req?.url || '/', 'http://localhost');
+    return url.searchParams.has('token');
+  } catch {
+    return false;
+  }
+}
+
 function extractRequestToken(req) {
   const auth = req?.headers?.authorization;
   if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
     const bearer = auth.slice(7).trim();
     if (bearer) return bearer;
   }
-  try {
-    const url = new URL(req?.url || '/', 'http://localhost');
-    const queryToken = url.searchParams.get('token');
-    return queryToken ? queryToken.trim() : null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 module.exports = {
   verifyFirebaseIdToken,
+  verifyHandleOwnership,
+  hasQueryToken,
   extractRequestToken,
 };

@@ -457,17 +457,17 @@ class _AuthScreenState extends State<AuthScreen> {
         if (_signInMethod == SignInMethod.phone) ...[
           _buildPhoneSignIn(),
         ] else ...[
-        _buildTextFieldLabel('Email or User ID'),
+        _buildTextFieldLabel('Email'),
         TextFormField(
           controller: _userIdController,
           keyboardType: TextInputType.emailAddress,
-          autofillHints: const [AutofillHints.username, AutofillHints.email],
+          autofillHints: const [AutofillHints.email],
           decoration: InputDecoration(
-            hintText: 'name@example.com or your User ID',
+            hintText: 'name@example.com',
             prefixIcon: const Padding(
               padding: EdgeInsets.only(left: 14, right: 8),
               child: Icon(
-                Icons.alternate_email,
+                Icons.mail_outline,
                 size: 20,
                 color: SignTalkColors.secondaryText,
               ),
@@ -477,8 +477,11 @@ class _AuthScreenState extends State<AuthScreen> {
           validator: (v) {
             if (_signInMethod != SignInMethod.email) return null;
             final text = v?.trim() ?? '';
-            if (text.isEmpty) return 'Enter your email or User ID.';
-            if (text.contains('@') && !text.contains('.')) {
+            if (text.isEmpty) return 'Enter your email address.';
+            final lower = text.toLowerCase();
+            if (lower != AuthService.demoUserId &&
+                lower != 'demo' &&
+                (!text.contains('@') || !text.contains('.'))) {
               return 'Enter a valid email address.';
             }
             return null;
@@ -886,9 +889,7 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
             prefixIconConstraints: const BoxConstraints(minWidth: 42),
             suffixIcon: IconButton(
-              tooltip: _obscureConfirmPassword
-                  ? 'Show password'
-                  : 'Hide password',
+              tooltip: _obscurePassword ? 'Show password' : 'Hide password',
               icon: Icon(
                 _obscurePassword
                     ? Icons.visibility_off_outlined

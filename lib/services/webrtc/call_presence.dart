@@ -8,9 +8,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../cloud/cloud_database.dart';
 import 'webrtc_call_config.dart';
 
-/// Letters and digits only, so two phones agree on the same person.
+/// Normalized handle key matching `/handles/{handle}` rules (`[a-z0-9_.]`).
 String callUserKey(String raw) {
-  final clean = raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final clean = raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_.]'), '');
   if (clean.length < 2) return 'user';
   return clean.length > 32 ? clean.substring(0, 32) : clean;
 }
@@ -27,7 +27,10 @@ String newCallRoomId() {
 
 /// Deterministic room helper kept for legacy compatibility.
 String callRoomFor(String a, String b) {
-  final parts = [callUserKey(a), callUserKey(b)]..sort();
+  final parts = [
+    callUserKey(a).replaceAll('.', '_'),
+    callUserKey(b).replaceAll('.', '_'),
+  ]..sort();
   final room = 'c-${parts[0]}-${parts[1]}';
   return room.length > 64 ? room.substring(0, 64) : room;
 }

@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { verifyFirebaseIdToken } = require('../auth');
+const { verifyFirebaseIdToken, verifyHandleOwnership } = require('../auth');
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -49,8 +49,33 @@ function installTestVerifier(server) {
   };
 }
 
+function installTestHandleVerifier(server, handleToUid = {}) {
+  const prev = server.verifyHandleOwner;
+  server.verifyHandleOwner = ({ handle, uid, idToken, email }) =>
+    verifyHandleOwnership({
+      handle,
+      uid,
+      idToken,
+      email,
+      projectId: 'signtalk-bcdf6',
+      fetchHandleDoc: async ({ handle: requested }) => {
+        const owner = handleToUid[requested];
+        if (!owner) return { status: 404, body: null };
+        if (owner !== uid) return { status: 403, body: null };
+        return {
+          status: 200,
+          body: { fields: { uid: { stringValue: owner } } },
+        };
+      },
+    });
+  return () => {
+    server.verifyHandleOwner = prev;
+  };
+}
+
 module.exports = {
   publicKey,
   signTestFirebaseToken,
   installTestVerifier,
+  installTestHandleVerifier,
 };

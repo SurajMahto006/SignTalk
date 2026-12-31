@@ -67,14 +67,23 @@ test('server CallPresence handles register, queued offline chat, invite, and rej
   const { once } = require('node:events');
   const WebSocket = require('ws');
   const server = require('../server');
-  const { signTestFirebaseToken, installTestVerifier } = require('./token-helper');
+  const {
+    signTestFirebaseToken,
+    installTestVerifier,
+    installTestHandleVerifier,
+  } = require('./token-helper');
   const restoreVerifier = installTestVerifier(server);
+  const restoreHandles = installTestHandleVerifier(server, {
+    alice01: 'uid-alice',
+    bob01: 'uid-bob',
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const url = 'ws://127.0.0.1:' + server.address().port;
   const sockets = [];
   t.after(() => {
     for (const s of sockets) s.terminate();
+    restoreHandles();
     restoreVerifier();
     server.close();
   });

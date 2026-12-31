@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SignTalk v2 — Isolated ISL &amp; IDLE Landmark Collector</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p.sub { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+    .grid { display: grid; grid-template-columns: 360px 1fr; gap: 16px; align-items: start; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 13px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    button { padding: 9px 12px; border-radius: 7px; border: 1px solid var(--border); background: #334155; color: var(--text); cursor: pointer; font-weight: 600; font-size: 13px; }
+    button.primary { background: #0284c7; border-color: #38bdf8; }
+    button.record { background: #dc2626; border-color: #f87171; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .stage { position: relative; background: #020617; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+    video, canvas { display: block; width: 100%; max-height: 440px; object-fit: contain; }
+    canvas.overlay { position: absolute; inset: 0; pointer-events: none; }
+    .status { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; }
+    .pill { padding: 4px 8px; border-radius: 999px; background: #0f172a; border: 1px solid var(--border); }
+    .pill.ok { border-color: var(--good); color: #86efac; }
+    .pill.bad { border-color: var(--bad); color: #fca5a5; }
+    .trim-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+    pre { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 11px; overflow: auto; max-height: 150px; }
+  </style>
+</head>
+<body>
+  <h1>SignTalk v2 — Isolated ISL &amp; IDLE Collector</h1>
+  <p class="sub">
+    Dual-model browser MediaPipe Tasks (<code>mediapipe_tasks_dual_v1</code>) • Captures unresampled timestamps + 27-joint validity masks • Segments before <code>T=32</code> resampling
+  </p>
+
+  <div class="grid">
+    <div class="card">
+      <label>Signer ID (required, strictly separated across splits)</label>
+      <input id="signerId" value="signer_01" />
+
+      <label>Session ID</label>
+      <input id="sessionId" />
+
+      <label>Class Label (30 Provisional ISL + IDLE)</label>
+      <select id="labelSelect"></select>
+
+      <label id="idleTagLabel" style="display:none;">IDLE Subtag</label>
+      <select id="idleSubtag" style="display:none;">
+        <option value="still_resting">still_resting</option>
+        <option value="fidget_face_hair">fidget_face_hair</option>
+        <option value="talking_head_only">talking_head_only</option>
+        <option value="background_motion">background_motion</option>
+        <option value="entering_leaving_frame">entering_leaving_frame</option>
+      </select>
+
+      <label>Timed Isolated Capture Duration (seconds)</label>
+      <input id="captureSeconds" type="number" min="1.2" max="6.0" step="0.2" value="2.8" />
+
+      <label>
+        <input id="mirrorPreviewCheck" type="checkbox" checked style="width:auto; margin-right:6px;" />
+        Mirror Display Preview (CSS only, keeps raw MediaPipe coords unflipped)
+      </label>
+
+      <label>
+        <input id="mirroredCheck" type="checkbox" style="width:auto; margin-right:6px;" />
+        Input Pixels Already Mirrored (un-flips x &amp; swaps L/R before extraction)
+      </label>
+
+      <div class="row">
+        <button id="startCamBtn" class="primary">1. Start Camera + Tasks</button>
+        <button id="recordBtn" class="record" disabled>2. Capture Isolated Clip</button>
+        <button id="stopBtn" disabled>Stop Now</button>
+      </div>
+
+      <div class="trim-box">
+        <strong>Pre-Resampling Review &amp; Trim</strong>
+        <label>Segment Start Frame: <span id="startVal">0</span></label>
+        <input id="startSlider" type="range" min="0" max="0" value="0" disabled />
+        <label>Segment End Frame: <span id="endVal">0</span></label>
+        <input id="endSlider" type="range" min="0" max="0" value="0" disabled />
+        <div class="row">
+          <button id="autoSegBtn" disabled>Auto-Segment</button>
+          <button id="saveClipBtn" class="primary" disabled>3. Accept &amp; Queue Clip</button>
+        </div>
+        <div class="row">
+          <button id="exportJsonlBtn" disabled>Download Manifest + Clips Bundle</button>
+        </div>
+        <div id="clipStatus" class="status"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="stage">
+          <video id="webcam" playsinline muted></video>
+          <canvas id="overlay" class="overlay"></canvas>
+        </div>
+        <div class="status" id="livePills">
+          <span class="pill" id="pillDetector">Tasks: Not loaded</span>
+          <span class="pill" id="pillPose">Pose/Shoulders: —</span>
+          <span class="pill" id="pillLH">L-Hand: —</span>
+          <span class="pill" id="pillRH">R-Hand: —</span>
+          <span class="pill" id="pillQueue">Queued clips: 0</span>
+        </div>
+      </div>
+      <div class="card" style="margin-top:14px;">
+        <strong>Validation &amp; Contract Log</strong>
+        <pre id="logOut">Ready. Click "1. Start Camera + Tasks" to begin isolated capture.</pre>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./collector.js"></script>
+</body>
+</html>
