@@ -81,6 +81,7 @@ class WebRtcCallConfig {
       scheme: Uri.base.scheme,
       host: Uri.base.host,
       port: port,
+      pagePort: Uri.base.hasPort ? Uri.base.port : null,
       override: signalingUrlOverride,
     );
   }
@@ -90,6 +91,7 @@ class WebRtcCallConfig {
     required String scheme,
     required String host,
     int port = defaultSignalingPort,
+    int? pagePort,
     String override = '',
   }) {
     if (override.trim().isNotEmpty) return override.trim();
@@ -102,7 +104,11 @@ class WebRtcCallConfig {
     }
     final loopback = host == 'localhost' || host == '127.0.0.1';
     if (loopback) {
-      return 'ws://127.0.0.1:$port';
+      final effectivePort =
+          (scheme == 'http' && pagePort != null && pagePort > 0)
+          ? pagePort
+          : port;
+      return 'ws://$host:$effectivePort';
     }
     final isHttps = scheme == 'https';
     if (isHttps && hostUsesAppOnlyQuickTunnel(host)) {

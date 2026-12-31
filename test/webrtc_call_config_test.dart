@@ -39,6 +39,15 @@ void main() {
     expect(url, isEmpty);
   });
 
+  test('loopback page uses its active http port for same-server signaling', () {
+    final url = WebRtcCallConfig.signalingUrlForContext(
+      scheme: 'http',
+      host: '127.0.0.1',
+      pagePort: 8080,
+    );
+    expect(url, 'ws://127.0.0.1:8080');
+  });
+
   test('explicit override sets signaling URL for quick tunnel hosts', () {
     final url = WebRtcCallConfig.signalingUrlForContext(
       scheme: 'https',
