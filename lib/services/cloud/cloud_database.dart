@@ -900,4 +900,32 @@ class CloudDatabase extends ChangeNotifier {
       }
     }
   }
+
+  Future<String?> deleteAccountAndData(String userId) async {
+    if (!_canSync(userId)) return null;
+    final cleaned = userId.trim().toLowerCase();
+    try {
+      final contactDocs = await _contacts(cleaned).get();
+      for (final contactDoc in contactDocs.docs) {
+        final msgs = await contactDoc.reference.collection('messages').get();
+        for (final msg in msgs.docs) {
+          await msg.reference.delete();
+        }
+        await contactDoc.reference.delete();
+      }
+      await _userDoc(cleaned).delete();
+      await FirebaseAuth.instance.currentUser?.delete();
+      return null;
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'requires-recent-login') {
+        return 'Cloud profile deleted. Sign back in and retry to permanently delete your Firebase Auth login.';
+      }
+      return error.message ?? 'Could not complete cloud account deletion.';
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Account delete failed: $error');
+      }
+      return 'Local data cleared, but cloud deletion failed.';
+    }
+  }
 }

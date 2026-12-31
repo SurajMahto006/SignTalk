@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../app/sign_talk_scope.dart';
+import '../../services/auth/auth_service.dart';
 import '../../services/auth/auth_user.dart';
+import '../../services/cloud/cloud_database.dart';
 import '../../services/permissions/device_permission_status.dart';
 import '../../theme/sign_talk_colors.dart';
 import '../../widgets/notice_sheet.dart';
@@ -242,6 +244,12 @@ class SettingsScreen extends StatelessWidget {
                   value: user?.role ?? 'ISL Signer',
                   onTap: () => _showProfileDialog(context, user),
                 ),
+                _ChevronRow(
+                  icon: Icons.delete_forever_outlined,
+                  label: 'Delete Account & Data',
+                  subtitle: 'Clear local history and delete cloud profile',
+                  onTap: () => _confirmDeleteAccount(context),
+                ),
                 _LogoutRow(onTap: () => _confirmLogout(context)),
               ],
             ),
@@ -272,6 +280,14 @@ class SettingsScreen extends StatelessWidget {
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, 'en_IN|English (India)'),
             child: const Text('English (India)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'hi_IN|Hindi (India)'),
+            child: const Text('Hindi (India)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'mr_IN|Marathi (India)'),
+            child: const Text('Marathi (India)'),
           ),
         ],
       ),
@@ -430,6 +446,46 @@ class SettingsScreen extends StatelessWidget {
     if (shouldLogout == true && context.mounted) {
       await SignTalkScope.authOf(context).logout();
     }
+  }
+
+  Future<void> _confirmDeleteAccount(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Account & Data'),
+        content: const Text(
+          'This removes your local messages, contacts, starred signs, and activity logs from this browser, '
+          'and deletes your Cloud Firestore profile when online. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: SignTalkColors.callRed,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Everything'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final scope = SignTalkScope.of(context);
+    final ownerId = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+    await scope.conversations.clearOwnerLocal(ownerId);
+    await scope.contacts.clearOwner(ownerId);
+    await scope.activityLogs.clearOwner(ownerId);
+    await scope.favoriteSigns.clearAll();
+    final cloudNotice = await CloudDatabase.instance.deleteAccountAndData(ownerId);
+    await scope.authService.logout();
+    if (!context.mounted || cloudNotice == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(cloudNotice), behavior: SnackBarBehavior.floating),
+    );
   }
 
   static String _getInitials(String name) {

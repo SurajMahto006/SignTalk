@@ -189,6 +189,14 @@ class ContactBook extends ChangeNotifier {
     return null;
   }
 
+  Future<void> clearOwner(String ownerId) async {
+    final owner = ownerId.trim().toLowerCase();
+    if (_byOwner.remove(owner) != null) {
+      await _persist();
+      notifyListeners();
+    }
+  }
+
   Future<void> _persist() async {
     try {
       _prefs ??= await SharedPreferences.getInstance();

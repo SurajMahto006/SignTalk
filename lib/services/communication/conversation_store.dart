@@ -283,6 +283,17 @@ class ConversationStore extends ChangeNotifier {
     }
   }
 
+  Future<void> clearOwnerLocal(String ownerId) async {
+    final prefix = '${ownerId.trim().toLowerCase()}::';
+    final keys = _byContact.keys.where((k) => k.startsWith(prefix)).toList();
+    if (keys.isEmpty) return;
+    for (final k in keys) {
+      _byContact.remove(k);
+    }
+    await _persist();
+    notifyListeners();
+  }
+
   Future<void> _persist() async {
     try {
       _prefs ??= await SharedPreferences.getInstance();

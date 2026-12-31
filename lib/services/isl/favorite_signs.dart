@@ -51,4 +51,18 @@ class FavoriteSigns extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  Future<void> clearAll() async {
+    if (_words.isEmpty) return;
+    _words.clear();
+    try {
+      _prefs ??= await SharedPreferences.getInstance();
+      await _prefs!.remove(_storageKey);
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[FavoriteSigns] Error clearing stars: $error');
+      }
+    }
+    notifyListeners();
+  }
 }

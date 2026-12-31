@@ -50,7 +50,6 @@ class _AuthScreenState extends State<AuthScreen> {
     'Low vision',
     'Non-speaking',
     'Speech difficulty',
-    'Normal',
     'Prefer not to say',
   ];
 

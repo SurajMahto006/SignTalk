@@ -1156,8 +1156,10 @@ class WebRtcCallService extends ChangeNotifier {
     _remoteStream = null;
     _stopTracksNow(local);
     _stopTracksNow(remote);
-    localRenderer.srcObject = null;
-    remoteRenderer.srcObject = null;
+    if (_renderersReady) {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+    }
     await _signalSub?.cancel();
     _signalSub = null;
     await _channel?.sink.close();
@@ -1175,8 +1177,10 @@ class WebRtcCallService extends ChangeNotifier {
     remoteTracksReceived = 0;
     lastIceConnectionState = 'new';
     lastPeerConnectionState = 'new';
-    localRenderer.srcObject = null;
-    remoteRenderer.srcObject = null;
+    if (_renderersReady) {
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+    }
     connectionState = CallConnectionState.ended;
     signalingState = CallSignalingState.idle;
     mediaPathState = CallMediaPathState.idle;
@@ -1191,8 +1195,11 @@ class WebRtcCallService extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(hangUp(notify: false));
-    unawaited(localRenderer.dispose());
-    unawaited(remoteRenderer.dispose());
+    if (_renderersReady) {
+      _renderersReady = false;
+      unawaited(localRenderer.dispose());
+      unawaited(remoteRenderer.dispose());
+    }
     unawaited(_gestureCaptionController.close());
     unawaited(_islCaptionController.close());
     unawaited(_speechCaptionController.close());

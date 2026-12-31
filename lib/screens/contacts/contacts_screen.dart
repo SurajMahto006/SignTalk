@@ -72,7 +72,9 @@ class _ContactsScreenState extends State<ContactsScreen>
   Widget build(BuildContext context) {
     final contactsService = SignTalkScope.contactsOf(context);
 
-    return Scaffold(
+    return ListenableBuilder(
+      listenable: contactsService,
+      builder: (context, _) => Scaffold(
       backgroundColor: SignTalkColors.background,
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(115),
@@ -236,6 +238,7 @@ class _ContactsScreenState extends State<ContactsScreen>
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
       ),
+    ),
     );
   }
 

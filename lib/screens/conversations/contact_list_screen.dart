@@ -22,14 +22,17 @@ class _ContactListScreenState extends State<ContactListScreen> {
   @override
   Widget build(BuildContext context) {
     final scope = SignTalkScope.of(context);
-    final ownerId =
-        scope.authService.currentUser?.userId ?? AuthService.demoUserId;
-    final contacts = ContactBook.matching(
-      scope.contacts.contactsFor(ownerId),
-      _query,
-    );
+    return ListenableBuilder(
+      listenable: Listenable.merge([scope.contacts, scope.conversations]),
+      builder: (context, _) {
+        final ownerId =
+            scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+        final contacts = ContactBook.matching(
+          scope.contacts.contactsFor(ownerId),
+          _query,
+        );
 
-    return Column(
+        return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
@@ -192,6 +195,8 @@ class _ContactListScreenState extends State<ContactListScreen> {
           ),
         ),
       ],
+        );
+      },
     );
   }
 

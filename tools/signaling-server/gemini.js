@@ -3,6 +3,11 @@ const WebSocket = require('ws');
 const endpoint = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 let active = 0;
 
+function maxStreams() {
+  const configured = Number(process.env.GEMINI_MAX_STREAMS || 4);
+  return Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 4;
+}
+
 // One upstream per consenting speaker. Never forward PCM to the room.
 function createCaptions({ status, caption, connect = (url, options) => new WebSocket(url, options) }) {
   let apiKey;
@@ -104,7 +109,7 @@ function createCaptions({ status, caption, connect = (url, options) => new WebSo
     start(key) {
       if (socket) return;
       if (!key) return status('unconfigured');
-      if (active >= 2) return status('busy');
+      if (active >= maxStreams()) return status('busy');
       apiKey = key;
       active++;
       lastFrame = 0;
