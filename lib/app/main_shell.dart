@@ -55,6 +55,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   StreamSubscription<LiveChatMessage>? _chatSub;
   final Map<String, StreamSubscription<List<Map<String, dynamic>>>>
   _sharedChatSubs = {};
+  StreamSubscription<List<Map<String, dynamic>>>? _cloudCallSub;
   String? _syncedCloudUserId;
   AuthService? _authListened;
   ContactsService? _contactsListened;
@@ -224,6 +225,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       unawaited(sub.cancel());
     }
     _sharedChatSubs.clear();
+    unawaited(_cloudCallSub?.cancel());
+    _cloudCallSub = null;
     _authListened?.removeListener(_syncPresence);
     _contactsListened?.removeListener(_syncContactsToBook);
     _contactsListened?.unbind(notify: false);
@@ -310,6 +313,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         unawaited(sub.cancel());
       }
       _sharedChatSubs.clear();
+      unawaited(_cloudCallSub?.cancel());
+      _cloudCallSub = null;
       _syncedCloudUserId = null;
       return;
     }
@@ -356,6 +361,21 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           );
         },
       );
+      unawaited(_cloudCallSub?.cancel());
+      final authUid = CloudDatabase.instance.currentAuthUid ?? '';
+      if (authUid.isNotEmpty) {
+        _cloudCallSub = CloudDatabase.instance.watchCloudCalls(authUid).listen((
+          docs,
+        ) {
+          if (!mounted) return;
+          unawaited(
+            SignTalkScope.of(context).activityLogs.mergeCloudCalls(
+              ownerId: id,
+              docs: docs,
+            ),
+          );
+        });
+      }
       unawaited(_hydrateCloudData(id));
     }
   }
@@ -671,7 +691,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         onProfileTap: _openSettings,
         onLearnTap: _openLearn,
       ),
-      1 => LogsScreen(onOpenConversation: _openContactConversation),
+      1 => LogsScreen(
+        onOpenConversation: _openContactConversation,
+        onCallBack: (name, {bool audioOnly = false}) =>
+            _startCall(name, audioOnly: audioOnly),
+      ),
       2 => splitPaneChat
           ? Row(
               children: [

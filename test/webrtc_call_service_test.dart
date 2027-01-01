@@ -88,4 +88,14 @@ void main() {
     expect(call.errorMessage, contains('Room ID'));
     call.dispose();
   });
+
+  test('WebRtcCallService audio track summary and hangUp state transitions remain safe', () async {
+    final call = WebRtcCallService(tokenProvider: () async => 'fake-token');
+    expect(call.effectiveAudioSettings, isNull);
+    await call.hangUp(notifyPeer: false, reason: 'HANGUP');
+    expect(call.connectionState, CallConnectionState.ended);
+    await call.hangUp(notifyPeer: false, reason: 'HANGUP');
+    expect(call.connectionState, CallConnectionState.ended);
+    call.dispose();
+  });
 }

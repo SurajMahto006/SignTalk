@@ -143,4 +143,127 @@ void main() {
       'From Suraj',
     );
   });
+
+  test('supports sender-only edit, delete for me vs everyone, reply resolution, reactions, stars & unread count', () async {
+    final store = ConversationStore();
+    await store.load();
+
+    final base = DateTime(2027, 1, 1, 12, 0);
+    await store.append(
+      ownerId: 'suraj006',
+      contactName: 'asha01',
+      kind: 'typed',
+      body: 'Original text',
+      createdAt: base,
+      fromMe: true,
+    );
+    await store.append(
+      ownerId: 'suraj006',
+      contactName: 'asha01',
+      kind: 'typed',
+      body: 'Incoming hello',
+      createdAt: base.add(const Duration(seconds: 10)),
+      fromMe: false,
+    );
+
+    final msgs = store.messagesFor(ownerId: 'suraj006', contactName: 'asha01');
+    expect(msgs, hasLength(2));
+    expect(store.unreadCountFor(ownerId: 'suraj006', contactName: 'asha01'), 1);
+
+    await store.markConversationRead(ownerId: 'suraj006', contactName: 'asha01');
+    expect(store.unreadCountFor(ownerId: 'suraj006', contactName: 'asha01'), 0);
+
+    // Edit own message succeeds, editing peer message is rejected.
+    expect(
+      await store.editMessage(
+        ownerId: 'suraj006',
+        contactName: 'asha01',
+        messageId: msgs[0].id,
+        newBody: 'Edited text',
+      ),
+      isTrue,
+    );
+    expect(
+      await store.editMessage(
+        ownerId: 'suraj006',
+        contactName: 'asha01',
+        messageId: msgs[1].id,
+        newBody: 'Tampered',
+      ),
+      isFalse,
+    );
+
+    final afterEdit = store.messagesFor(ownerId: 'suraj006', contactName: 'asha01');
+    expect(afterEdit[0].body, 'Edited text');
+    expect(afterEdit[0].editedAt, isNotNull);
+    expect(afterEdit[1].body, 'Incoming hello');
+
+    // Reactions & Star toggle
+    await store.toggleReaction(
+      ownerId: 'suraj006',
+      contactName: 'asha01',
+      actorKey: 'suraj006',
+      messageId: msgs[1].id,
+      emoji: '👍',
+    );
+    await store.toggleStar(
+      ownerId: 'suraj006',
+      contactName: 'asha01',
+      messageId: msgs[1].id,
+    );
+    final reacted = store.messagesFor(ownerId: 'suraj006', contactName: 'asha01')[1];
+    expect(reacted.reactions['suraj006'], '👍');
+    expect(reacted.starred, isTrue);
+
+    // Reply snippet dynamically masks deleted targets & serializes Cloud keys cleanly
+    final replyRef = MessageReplyRef(
+      messageId: msgs[0].id,
+      senderLabel: 'You',
+      snippet: 'Edited text',
+    );
+    expect(
+      replyRef.toCloudJson(),
+      containsPair('senderName', 'You'),
+    );
+    expect(
+      ConversationStore.resolveReplySnippet(afterEdit, replyRef),
+      'Edited text',
+    );
+
+    // Delete for everyone is sender-only and redacts reply snippet
+    expect(
+      await store.deleteForEveryone(
+        ownerId: 'suraj006',
+        contactName: 'asha01',
+        messageId: msgs[1].id,
+      ),
+      isFalse,
+    );
+    expect(
+      await store.deleteForEveryone(
+        ownerId: 'suraj006',
+        contactName: 'asha01',
+        messageId: msgs[0].id,
+      ),
+      isTrue,
+    );
+    final afterDelEveryone = store.messagesFor(ownerId: 'suraj006', contactName: 'asha01');
+    expect(afterDelEveryone[0].deletedForEveryone, isTrue);
+    expect(afterDelEveryone[0].body, 'This message was deleted');
+    expect(
+      ConversationStore.resolveReplySnippet(afterDelEveryone, replyRef),
+      'Original message was deleted',
+    );
+
+    // Delete for me hides message locally for that owner
+    await store.deleteForMe(
+      ownerId: 'suraj006',
+      contactName: 'asha01',
+      messageId: msgs[1].id,
+    );
+    expect(
+      store.messagesFor(ownerId: 'suraj006', contactName: 'asha01'),
+      hasLength(1),
+    );
+  });
 }

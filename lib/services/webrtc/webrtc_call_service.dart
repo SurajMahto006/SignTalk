@@ -52,7 +52,9 @@ class WebRtcCallService extends ChangeNotifier {
   Timer? _iceRestartTimer;
   Timer? _statsTimer;
   Timer? _nudgeTimer;
+  Timer? _peerDropGraceTimer;
   List<Map<String, dynamic>> _activeIceServers = WebRtcCallConfig.iceServers();
+  final Set<String> _boundRemoteTrackIds = <String>{};
   static const _maxSignalingReconnects = 2;
   static const _maxIceRestarts = 2;
 
@@ -89,6 +91,11 @@ class WebRtcCallService extends ChangeNotifier {
   int remoteTracksReceived = 0;
   String? qualityBadge;
   int? lastRttMs;
+  int? lastAudioJitterMs;
+  int lastAudioPacketsLost = 0;
+  String? effectiveAudioSettings;
+  String? terminalReason;
+  String? terminalInitiator;
   bool remoteVideoStalled = false;
   int _prevVideoBytes = 0;
   int _prevVideoFrames = 0;
@@ -319,6 +326,11 @@ class WebRtcCallService extends ChangeNotifier {
       mediaAccessState = CallMediaAccessState.granted;
       mediaAccessDetail = _localMediaSummary();
       localRenderer.srcObject = _localStream;
+      localRenderer.muted = true;
+      unawaited(enforceLocalAudioMuted(
+        videoElementId: webrtcLocalVideoElementId(localRenderer),
+        audioElementId: 'audio_RTCVideoRenderer-${localRenderer.textureId}',
+      ));
       notifyListeners();
     } catch (e) {
       _setMediaAccessError(e);
@@ -336,6 +348,11 @@ class WebRtcCallService extends ChangeNotifier {
   }) async {
     if (_mediaRequestInFlight) return;
     await hangUp(notify: false);
+    terminalReason = null;
+    terminalInitiator = null;
+    effectiveAudioSettings = null;
+    lastAudioJitterMs = null;
+    lastAudioPacketsLost = 0;
     final session = _signalingGeneration;
     try {
       _roomId = _normalizeRoomId(roomId);
@@ -403,6 +420,11 @@ class WebRtcCallService extends ChangeNotifier {
         notifyListeners();
         await _ensureLocalMedia();
         localRenderer.srcObject = _localStream;
+        localRenderer.muted = true;
+        unawaited(enforceLocalAudioMuted(
+          videoElementId: webrtcLocalVideoElementId(localRenderer),
+          audioElementId: 'audio_RTCVideoRenderer-${localRenderer.textureId}',
+        ));
         notifyListeners();
       } catch (e) {
         if (session != _signalingGeneration) return;
@@ -578,6 +600,11 @@ class WebRtcCallService extends ChangeNotifier {
     }
     _logMedia('addTrack count=$trackCount');
     localRenderer.srcObject = _localStream;
+    localRenderer.muted = true;
+    unawaited(enforceLocalAudioMuted(
+      videoElementId: webrtcLocalVideoElementId(localRenderer),
+      audioElementId: 'audio_RTCVideoRenderer-${localRenderer.textureId}',
+    ));
     notifyListeners();
   }
 
@@ -599,16 +626,35 @@ class WebRtcCallService extends ChangeNotifier {
     final requestedMicEnabled = micEnabled;
     final requestedCameraEnabled = cameraEnabled;
     try {
-      final stream = await navigator.mediaDevices.getUserMedia({
-        'audio': true,
-        'video': _videoEnabled
-            ? {
-                'facingMode': 'user',
-                'width': {'ideal': 640},
-                'height': {'ideal': 480},
-              }
-            : false,
-      });
+      final videoConstraints = _videoEnabled
+          ? <String, dynamic>{
+              'facingMode': 'user',
+              'width': {'ideal': 640},
+              'height': {'ideal': 480},
+            }
+          : false;
+      MediaStream stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          'audio': {
+            'echoCancellation': true,
+            'noiseSuppression': true,
+            'autoGainControl': true,
+            'channelCount': 1,
+          },
+          'video': videoConstraints,
+        });
+      } catch (e) {
+        final text = e.toString().toLowerCase();
+        if (text.contains('overconstrained') || text.contains('notsupported')) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            'audio': true,
+            'video': videoConstraints,
+          });
+        } else {
+          rethrow;
+        }
+      }
       _localStream = stream;
       _refreshLocalTrackFlags();
       micEnabled = requestedMicEnabled;
@@ -620,9 +666,11 @@ class WebRtcCallService extends ChangeNotifier {
         track.enabled = cameraEnabled;
       }
       mediaAccessState = CallMediaAccessState.granted;
+      effectiveAudioSettings = await inspectAudioTrackSettings(stream);
       _logMedia(
         'getUserMedia ok audio=${stream.getAudioTracks().length} '
-        'video=${stream.getVideoTracks().length}',
+        'video=${stream.getVideoTracks().length} '
+        'audioSettings=[$effectiveAudioSettings]',
       );
       if (!hasLocalAudio && !hasLocalVideo) {
         throw StateError('No audio or video tracks returned from the device.');
@@ -781,10 +829,19 @@ class WebRtcCallService extends ChangeNotifier {
       }
     }
 
+    final trackId = track.id;
+    final alreadyBound =
+        trackId != null && _boundRemoteTrackIds.contains(trackId);
+    if (!alreadyBound && trackId != null) {
+      _boundRemoteTrackIds.add(trackId);
+    }
+    final streamChanged = !identical(remoteRenderer.srcObject, stream);
     _remoteStream = stream;
     remoteTracksReceived++;
     _refreshRemoteTrackFlags();
-    remoteRenderer.srcObject = stream;
+    if (streamChanged || !alreadyBound) {
+      remoteRenderer.srcObject = stream;
+    }
     for (final t in stream.getAudioTracks()) {
       t.enabled = true;
     }
@@ -804,6 +861,10 @@ class WebRtcCallService extends ChangeNotifier {
 
   Future<void> _nudgeRemotePlayback(String reason) async {
     if (!_renderersReady || _remoteStream == null) return;
+    await enforceLocalAudioMuted(
+      videoElementId: webrtcLocalVideoElementId(localRenderer),
+      audioElementId: 'audio_RTCVideoRenderer-${localRenderer.textureId}',
+    );
     final status = await nudgeRemoteMediaPlayback(
       videoElementId: webrtcLocalVideoElementId(remoteRenderer),
       audioElementId: 'audio_RTCVideoRenderer-${remoteRenderer.textureId}',
@@ -812,7 +873,7 @@ class WebRtcCallService extends ChangeNotifier {
     if (status.elementFound) {
       _logMedia(
         'remote DOM ($reason) w=${status.videoWidth} h=${status.videoHeight} '
-        'ready=${status.readyState} paused=${status.paused}',
+        'ready=${status.readyState} paused=${status.paused} audioEls=${status.audioElementsCount}',
       );
     }
   }
@@ -844,6 +905,8 @@ class WebRtcCallService extends ChangeNotifier {
       final candTypes = <String, String>{};
       int? videoBytes;
       int? videoFrames;
+      int? audioJitterMs;
+      int? audioLost;
 
       for (final report in reports) {
         if (report.type == 'local-candidate') {
@@ -852,15 +915,22 @@ class WebRtcCallService extends ChangeNotifier {
           final kind = report.values['kind'] ?? report.values['mediaType'] ?? '?';
           final bytes = (report.values['bytesReceived'] as num?)?.toInt() ?? 0;
           final frames = (report.values['framesDecoded'] as num?)?.toInt();
-          final lost = report.values['packetsLost'] ?? 0;
+          final lost = (report.values['packetsLost'] as num?)?.toInt() ?? 0;
+          final jitterSec = report.values['jitter'];
           if (kind == 'video') {
             videoBytes = bytes;
             videoFrames = frames ?? 0;
+          } else if (kind == 'audio') {
+            audioLost = lost;
+            if (jitterSec is num) {
+              audioJitterMs = (jitterSec * 1000).round();
+            }
           }
           if (prefix != 'stats' || (bytes > 0 && _prevVideoFrames == 0)) {
             _logMedia(
               '[$prefix] inbound $kind bytes=$bytes'
-              '${frames != null ? ' framesDecoded=$frames' : ''} lost=$lost',
+              '${frames != null ? ' framesDecoded=$frames' : ''}'
+              '${audioJitterMs != null && kind == 'audio' ? ' jitter=${audioJitterMs}ms' : ''} lost=$lost',
             );
           }
         } else if (report.type == 'candidate-pair' &&
@@ -886,6 +956,14 @@ class WebRtcCallService extends ChangeNotifier {
           : (localType != null && localType.isNotEmpty ? 'Direct' : null);
       if (rttMs != lastRttMs) {
         lastRttMs = rttMs;
+        changed = true;
+      }
+      if (audioJitterMs != null && audioJitterMs != lastAudioJitterMs) {
+        lastAudioJitterMs = audioJitterMs;
+        changed = true;
+      }
+      if (audioLost != null && audioLost != lastAudioPacketsLost) {
+        lastAudioPacketsLost = audioLost;
         changed = true;
       }
       if (videoBytes != null && videoFrames != null) {
@@ -1147,6 +1225,8 @@ class WebRtcCallService extends ChangeNotifier {
             await _createAndSendOffer();
           }
         case 'peer_joined':
+          _peerDropGraceTimer?.cancel();
+          _peerDropGraceTimer = null;
           _signalingJoined = true;
           peersInRoom += 1;
           statusMessage = 'Peer joined';
@@ -1159,6 +1239,42 @@ class WebRtcCallService extends ChangeNotifier {
           peersInRoom =
               (msg['peers'] as num?)?.toInt() ?? max(0, peersInRoom - 1);
           await _prepareForPeerRejoin();
+          _peerDropGraceTimer?.cancel();
+          final dropSession = _signalingGeneration;
+          _peerDropGraceTimer = Timer(const Duration(seconds: 12), () {
+            if (dropSession != _signalingGeneration ||
+                connectionState == CallConnectionState.ended ||
+                peersInRoom > 0) {
+              return;
+            }
+            terminalReason = 'NETWORK_LOST';
+            unawaited(
+              hangUp(
+                notifyPeer: false,
+                statusOverride: 'Connection lost',
+              ),
+            );
+          });
+        case 'call_ended':
+          final endedRoom = (msg['roomId'] ?? msg['callId'])?.toString();
+          if (endedRoom != null && _roomId != null && endedRoom != _roomId) {
+            break;
+          }
+          _peerDropGraceTimer?.cancel();
+          _peerDropGraceTimer = null;
+          terminalReason = msg['reason']?.toString() ?? 'HANGUP';
+          terminalInitiator = msg['initiator']?.toString();
+          await hangUp(
+            notifyPeer: false,
+            statusOverride: switch (terminalReason) {
+              'DECLINED' => 'Call declined',
+              'CANCELLED' => 'Call cancelled',
+              'NO_ANSWER' => 'No answer',
+              'UNREACHABLE' => 'Unavailable',
+              'CONNECT_FAILED' || 'NETWORK_LOST' => 'Connection lost',
+              _ => 'Call ended',
+            },
+          );
         case 'error':
           _failSignaling(msg['message']?.toString() ?? 'Signaling error');
         case 'offer':
@@ -1521,8 +1637,20 @@ class WebRtcCallService extends ChangeNotifier {
     }
   }
 
-  Future<void> hangUp({bool notify = true}) async {
+  Future<void> hangUp({
+    bool notify = true,
+    bool notifyPeer = false,
+    String reason = 'HANGUP',
+    String? statusOverride,
+  }) async {
     stopSharing(notify: false);
+    if (notifyPeer && _signalingJoined && _roomId != null) {
+      terminalReason ??= reason;
+      terminalInitiator ??= _participantId;
+      try {
+        _send({'type': 'call_end', 'roomId': _roomId, 'reason': reason});
+      } catch (_) {}
+    }
     _signalingGeneration++;
     _signalingJoined = false;
     _reconnectAttempts = 0;
@@ -1535,7 +1663,11 @@ class WebRtcCallService extends ChangeNotifier {
     _statsTimer = null;
     _nudgeTimer?.cancel();
     _nudgeTimer = null;
+    _peerDropGraceTimer?.cancel();
+    _peerDropGraceTimer = null;
+    _boundRemoteTrackIds.clear();
     _activeIceServers = WebRtcCallConfig.iceServers();
+    unawaited(cleanupCallAudioDom());
     _videoEnabled = true;
     _signalingChain = Future<void>.value();
     _clearNegotiationTimeout();
@@ -1594,7 +1726,7 @@ class WebRtcCallService extends ChangeNotifier {
     if (mediaAccessState != CallMediaAccessState.denied) {
       mediaAccessState = CallMediaAccessState.idle;
     }
-    statusMessage = 'Call ended';
+    statusMessage = statusOverride ?? 'Call ended';
     peersInRoom = 0;
     if (notify) notifyListeners();
   }

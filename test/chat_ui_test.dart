@@ -208,4 +208,78 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     },
   );
+
+  testWidgets(
+    'Supports reply, edit, reaction, star, delete for everyone, call card, and landscape narrow viewport without Partner labels',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await signInDemoAndOpenChats(tester);
+      await tester.tap(find.text('Demo contact'));
+      await tester.pumpAndSettle();
+
+      final scope = SignTalkScope.of(
+        tester.element(find.byType(ConversationsScreen)),
+      );
+      await scope.conversations.append(
+        ownerId: AuthService.demoUserId,
+        contactName: 'Demo contact',
+        kind: 'call',
+        body: 'Video call • 00:42',
+        createdAt: DateTime.now().subtract(const Duration(minutes: 2)),
+        fromMe: false,
+      );
+
+      final composer = find.byType(TextField).last;
+      await tester.enterText(composer, 'Initial line');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Video call • 00:42'), findsOneWidget);
+      expect(find.text('Call back'), findsOneWidget);
+      expect(find.textContaining('Partner'), findsNothing);
+
+      // Long press to Edit
+      await tester.longPress(find.text('Initial line'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Editing message'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Edited line');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edited line'), findsOneWidget);
+      expect(find.text('Edited'), findsOneWidget);
+
+      // Long press to React + Star + Reply
+      await tester.longPress(find.text('Edited line'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('👍').first);
+      await tester.pumpAndSettle();
+      expect(find.text('👍'), findsOneWidget);
+
+      await tester.longPress(find.text('Edited line'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Star message'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+
+      await tester.longPress(find.text('Edited line'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      expect(find.text('Replying to You'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'Quoted reply');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Quoted reply'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
 }

@@ -94,6 +94,7 @@ class CallPresence {
   Completer<({bool delivered, String reason, String? existingRoomId})>? _inviteWait;
   Completer<({bool delivered, bool queued})>? _chatWait;
   final List<String> _recentIncomingRoomIds = <String>[];
+  final List<String> _recentEndedRoomIds = <String>[];
 
   final _incoming = StreamController<IncomingCall>.broadcast();
   final _ringing = StreamController<({String roomId, String fromUserId})>.broadcast();
@@ -101,6 +102,8 @@ class CallPresence {
       StreamController<({String roomId, bool accepted, String reason})>.broadcast();
   final _cancellations =
       StreamController<({String roomId, String fromUserId, String reason})>.broadcast();
+  final _ended =
+      StreamController<({String roomId, String reason, String initiator, DateTime endedAt})>.broadcast();
   final _chats = StreamController<LiveChatMessage>.broadcast();
   final _presence = StreamController<PresenceEvent>.broadcast();
 
@@ -110,6 +113,8 @@ class CallPresence {
       _responses.stream;
   Stream<({String roomId, String fromUserId, String reason})> get cancellations =>
       _cancellations.stream;
+  Stream<({String roomId, String reason, String initiator, DateTime endedAt})>
+      get callEnded => _ended.stream;
   Stream<LiveChatMessage> get chats => _chats.stream;
   Stream<PresenceEvent> get presenceUpdates => _presence.stream;
   String? get userId => _userId;
@@ -230,6 +235,21 @@ class CallPresence {
       'toUserId': callUserKey(toUserId),
       'fromUserId': _userId,
       'roomId': roomId,
+    });
+  }
+
+  void endCall({
+    required String roomId,
+    String? toUserId,
+    String reason = 'HANGUP',
+  }) {
+    if (_channel == null || _userId == null || roomId.trim().isEmpty) return;
+    _send({
+      'type': 'call_end',
+      'roomId': roomId,
+      if (toUserId != null && toUserId.trim().isNotEmpty)
+        'toUserId': callUserKey(toUserId),
+      'reason': reason,
     });
   }
 
@@ -452,6 +472,22 @@ class CallPresence {
             reason: msg['reason']?.toString() ?? 'cancelled',
           ));
           break;
+        case 'call_ended':
+          final roomId = (msg['roomId'] ?? msg['callId'])?.toString() ?? '';
+          if (roomId.isEmpty || _recentEndedRoomIds.contains(roomId)) return;
+          _recentEndedRoomIds.add(roomId);
+          if (_recentEndedRoomIds.length > 32) {
+            _recentEndedRoomIds.removeAt(0);
+          }
+          _ended.add((
+            roomId: roomId,
+            reason: msg['reason']?.toString() ?? 'HANGUP',
+            initiator: msg['initiator']?.toString() ?? '',
+            endedAt:
+                DateTime.tryParse(msg['endedAt']?.toString() ?? '')?.toLocal() ??
+                DateTime.now(),
+          ));
+          break;
       }
     } catch (_) {}
   }
@@ -468,6 +504,7 @@ class CallPresence {
     unawaited(_ringing.close());
     unawaited(_responses.close());
     unawaited(_cancellations.close());
+    unawaited(_ended.close());
     unawaited(_chats.close());
     unawaited(_presence.close());
   }

@@ -93,12 +93,21 @@ class _ContactListScreenState extends State<ContactListScreen> {
                               ownerId: ownerId,
                               contactName: contact.username,
                             );
-                            final preview = messages.isEmpty
+                            final lastMsg =
+                                messages.isEmpty ? null : messages.last;
+                            final preview = lastMsg == null
                                 ? contact.presenceLabel()
-                                : messages.last.body;
-                            final timeText = messages.isEmpty
+                                : (lastMsg.deletedForEveryone
+                                      ? 'This message was deleted'
+                                      : lastMsg.body);
+                            final unreadCount = scope.conversations
+                                .unreadCountFor(
+                                  ownerId: ownerId,
+                                  contactName: contact.username,
+                                );
+                            final timeText = lastMsg == null
                                 ? ''
-                                : _shortTime(messages.last.createdAt.toLocal());
+                                : _shortTime(lastMsg.createdAt.toLocal());
                             final online = contact.isPresenceOnline();
                             final hasPhoto =
                                 contact.photoUrl.trim().isNotEmpty;
@@ -194,17 +203,62 @@ class _ContactListScreenState extends State<ContactListScreen> {
                                               ],
                                             ),
                                             const SizedBox(height: 3),
-                                            Text(
-                                              preview,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: online && messages.isEmpty
-                                                    ? const Color(0xFF16A34A)
-                                                    : SignTalkColors
-                                                        .secondaryText,
-                                                fontSize: 13.5,
-                                              ),
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    preview,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: online &&
+                                                              messages.isEmpty
+                                                          ? const Color(
+                                                              0xFF16A34A,
+                                                            )
+                                                          : (unreadCount > 0
+                                                                ? SignTalkColors
+                                                                      .primaryText
+                                                                : SignTalkColors
+                                                                      .secondaryText),
+                                                      fontWeight:
+                                                          unreadCount > 0
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w400,
+                                                      fontSize: 13.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (unreadCount > 0) ...[
+                                                  const SizedBox(width: 8),
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 7,
+                                                          vertical: 2,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: _brandBlue,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            10,
+                                                          ),
+                                                    ),
+                                                    child: Text(
+                                                      unreadCount > 99
+                                                          ? '99+'
+                                                          : '$unreadCount',
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
                                           ],
                                         ),
@@ -264,9 +318,18 @@ class _ContactListScreenState extends State<ContactListScreen> {
                             ownerId: ownerId,
                             contactName: name,
                           );
-                          final preview = messages.isEmpty
+                          final lastMsg =
+                              messages.isEmpty ? null : messages.last;
+                          final preview = lastMsg == null
                               ? 'No messages yet'
-                              : messages.last.body;
+                              : (lastMsg.deletedForEveryone
+                                    ? 'This message was deleted'
+                                    : lastMsg.body);
+                          final unreadCount = scope.conversations
+                              .unreadCountFor(
+                                ownerId: ownerId,
+                                contactName: name,
+                              );
                           final isSelected = selectedClean != null &&
                               selectedClean == name.toLowerCase().trim();
 
@@ -313,15 +376,56 @@ class _ContactListScreenState extends State<ContactListScreen> {
                                             ),
                                           ),
                                           const SizedBox(height: 2),
-                                          Text(
-                                            preview,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              color:
-                                                  SignTalkColors.secondaryText,
-                                              fontSize: 13.5,
-                                            ),
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  preview,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: unreadCount > 0
+                                                        ? SignTalkColors
+                                                              .primaryText
+                                                        : SignTalkColors
+                                                              .secondaryText,
+                                                    fontWeight: unreadCount > 0
+                                                        ? FontWeight.w600
+                                                        : FontWeight.w400,
+                                                    fontSize: 13.5,
+                                                  ),
+                                                ),
+                                              ),
+                                              if (unreadCount > 0) ...[
+                                                const SizedBox(width: 6),
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 7,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: _brandBlue,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          10,
+                                                        ),
+                                                  ),
+                                                  child: Text(
+                                                    unreadCount > 99
+                                                        ? '99+'
+                                                        : '$unreadCount',
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ],
                                       ),

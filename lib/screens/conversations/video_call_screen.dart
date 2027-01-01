@@ -64,20 +64,38 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   DateTime? _lastSpokenRemoteAt;
   bool _callWasLogged = false;
   bool _closing = false;
+  bool _connectStarted = false;
   String? _callNote;
   String? _partnerTyped;
   bool _remoteSurfaceNudged = false;
   Timer? _callDurationTimer;
   Duration _callElapsed = Duration.zero;
+  DateTime? _initiatedAt;
+  DateTime? _ringingAckAt;
+  DateTime? _answeredAt;
   StreamSubscription<({String roomId, String fromUserId})>? _ringingSub;
   StreamSubscription<({String roomId, bool accepted, String reason})>?
   _answerSub;
+  StreamSubscription<
+    ({String roomId, String reason, String initiator, DateTime endedAt})
+  >?
+  _endedSub;
   StreamSubscription<SpeechCaptionMessage>? _typedSub;
 
   @override
   void initState() {
     super.initState();
+    _initiatedAt = DateTime.now();
     _call.addListener(_syncGesturePipelineWithCall);
+    _endedSub = widget.presence.callEnded.listen((ended) {
+      if (ended.roomId != widget.roomId || _closing || !mounted) return;
+      unawaited(
+        _closeCall(
+          fromRemoteEnd: true,
+          remoteReason: ended.reason,
+        ),
+      );
+    });
     _remoteGestureSub = _call.gestureCaptions.listen((msg) {
       _lastSignaledRemoteAt = DateTime.now();
       unawaited(_onRemoteGestureCaption(msg));
@@ -118,18 +136,21 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
           : (me?.userId ?? 'Someone');
       if (mounted) {
         setState(
-          () => _callNote = widget.audioOnly ? 'Calling (Audio)…' : 'Calling…',
+          () => _callNote = widget.audioOnly
+              ? 'Calling ${widget.contactName} (Audio)…'
+              : 'Calling ${widget.contactName}…',
         );
       }
       final decision = Completer<({bool accepted, String reason})?>();
       final ringingAck = Completer<bool>();
       _ringingSub = widget.presence.ringing.listen((ack) {
         if (ack.roomId != widget.roomId || _closing) return;
+        _ringingAckAt ??= DateTime.now();
         if (!ringingAck.isCompleted) ringingAck.complete(true);
         if (mounted && !decision.isCompleted) {
           setState(
             () => _callNote =
-                widget.audioOnly ? 'Ringing (Audio)…' : 'Ringing…',
+                'Waiting for ${widget.contactName} to answer…',
           );
         }
       });
@@ -137,6 +158,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         if (answer.roomId != widget.roomId || _closing || decision.isCompleted) {
           return;
         }
+        if (answer.accepted) _answeredAt ??= DateTime.now();
         if (!ringingAck.isCompleted) ringingAck.complete(true);
         decision.complete((accepted: answer.accepted, reason: answer.reason));
       });
@@ -167,6 +189,20 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
           };
         });
         return;
+      }
+
+      if (CloudDatabase.instance.ready && me != null) {
+        unawaited(
+          CloudDatabase.instance.createInitialCallRecord(
+            callId: widget.roomId,
+            callerUserId: me.userId,
+            callerName: fromName,
+            recipientUserId: widget.peerUserId,
+            recipientName: widget.contactName,
+            mediaType: widget.audioOnly ? 'audio' : 'video',
+            initiatedAt: _initiatedAt ?? DateTime.now(),
+          ),
+        );
       }
 
       // Require genuine recipient ringing ACK within 12s before claiming Ringing.
@@ -212,12 +248,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         );
         return;
       }
+    } else {
+      _answeredAt ??= DateTime.now();
     }
     await _connect();
   }
 
   Future<void> _connect() async {
     if (_closing) return;
+    _connectStarted = true;
     try {
       await _releaseCameraPreviewForCall();
       await _call.connectToRoom(
@@ -235,6 +274,16 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
   void _syncGesturePipelineWithCall() {
     if (_closing) return;
+    if (_connectStarted &&
+        _call.connectionState == CallConnectionState.ended) {
+      unawaited(
+        _closeCall(
+          fromRemoteEnd: true,
+          remoteReason: _call.terminalReason ?? 'HANGUP',
+        ),
+      );
+      return;
+    }
     if (_call.connectionState == CallConnectionState.connected) {
       if (_callDurationTimer == null) {
         _callElapsed = Duration.zero;
@@ -320,7 +369,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     );
     setState(
       () => _gestureStatus =
-          'Reading your signs (262 words). Your partner sees the text.',
+          'Reading your signs (262 words) for ${widget.contactName}.',
     );
   }
 
@@ -437,7 +486,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     if (mounted && !_closing) {
       setState(() {
         _localGestureCaption = caption;
-        _gestureStatus = 'Sent “$caption” to your partner';
+        _gestureStatus = 'Sent “$caption” to ${widget.contactName}';
       });
     }
   }
@@ -497,6 +546,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     unawaited(_remoteIslSub?.cancel());
     unawaited(_ringingSub?.cancel());
     unawaited(_answerSub?.cancel());
+    unawaited(_endedSub?.cancel());
     unawaited(_typedSub?.cancel());
     _call.dispose();
     _quickCaption.dispose();
@@ -546,46 +596,146 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
-  Future<void> _closeCall() async {
+  Future<void> _closeCall({
+    bool fromRemoteEnd = false,
+    String? remoteReason,
+  }) async {
     if (_closing) return;
     _closing = true;
+    _callDurationTimer?.cancel();
+    _callDurationTimer = null;
     final hadConnected = _callElapsed > Duration.zero ||
         _call.connectionState == CallConnectionState.connected;
-    final outcomeLabel = hadConnected
-        ? 'Completed (${_callElapsed.inMinutes.toString().padLeft(2, '0')}:${(_callElapsed.inSeconds % 60).toString().padLeft(2, '0')})'
-        : (_call.connectionState == CallConnectionState.failed
-              ? 'Failed'
-              : (_callNote ?? 'Cancelled'));
 
-    if (widget.outgoing &&
-        _call.connectionState == CallConnectionState.idle) {
-      widget.presence.cancelCall(
-        toUserId: widget.peerUserId,
-        roomId: widget.roomId,
-      );
+    String outcomeKey;
+    if (hadConnected && remoteReason != 'NETWORK_LOST') {
+      outcomeKey = 'completed';
+    } else if (remoteReason != null && remoteReason.isNotEmpty) {
+      outcomeKey = switch (remoteReason.toUpperCase()) {
+        'DECLINED' => 'declined',
+        'CANCELLED' => 'cancelled',
+        'NO_ANSWER' => 'missed',
+        'UNREACHABLE' => 'unavailable',
+        'BUSY' => 'busy',
+        'CONNECT_FAILED' || 'NETWORK_LOST' => 'failed',
+        _ => hadConnected ? 'completed' : 'ended',
+      };
+    } else if (_call.connectionState == CallConnectionState.failed) {
+      outcomeKey = 'failed';
+    } else {
+      final note = (_callNote ?? '').toLowerCase();
+      if (note.contains('declined')) {
+        outcomeKey = 'declined';
+      } else if (note.contains('no answer')) {
+        outcomeKey = 'missed';
+      } else if (note.contains('unavailable') || note.contains('offline') || note.contains('reach')) {
+        outcomeKey = 'unavailable';
+      } else if (note.contains('another call')) {
+        outcomeKey = 'busy';
+      } else {
+        outcomeKey = widget.outgoing && !_connectStarted ? 'cancelled' : 'completed';
+      }
     }
+
+    final durationSec = hadConnected ? _callElapsed.inSeconds : 0;
+    final outcomeLabel = switch (outcomeKey) {
+      'completed' => hadConnected
+          ? 'Call ended (${_callElapsed.inMinutes.toString().padLeft(2, '0')}:${(_callElapsed.inSeconds % 60).toString().padLeft(2, '0')})'
+          : 'Call ended',
+      'declined' => 'Call declined',
+      'missed' => 'No answer',
+      'unavailable' => 'Unavailable',
+      'busy' => 'Busy',
+      'failed' => 'Connection failed',
+      _ => 'Call cancelled',
+    };
+
+    if (!fromRemoteEnd) {
+      if (widget.outgoing && _call.connectionState == CallConnectionState.idle && !_connectStarted) {
+        widget.presence.cancelCall(
+          toUserId: widget.peerUserId,
+          roomId: widget.roomId,
+        );
+      } else {
+        widget.presence.endCall(
+          roomId: widget.roomId,
+          toUserId: widget.peerUserId,
+          reason: _call.connectionState == CallConnectionState.failed
+              ? 'CONNECT_FAILED'
+              : 'HANGUP',
+        );
+      }
+    }
+
     _call.stopSharing(notify: false);
     final scope = SignTalkScope.of(context);
+    unawaited(scope.textToSpeech.stop());
     widget.onClose();
+
+    if (fromRemoteEnd && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(outcomeLabel),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
 
     if (!_callWasLogged) {
       _callWasLogged = true;
+      final me = scope.authService.currentUser;
+      final myId = me?.userId ?? AuthService.demoUserId;
+      final myName = me?.name ?? myId;
+      final myUid = CloudDatabase.instance.currentAuthUid ?? '';
       await scope.activityLogs.addCall(
-        ownerId:
-            scope.authService.currentUser?.userId ?? AuthService.demoUserId,
+        ownerId: myId,
         contactName: widget.contactName,
         roomId: widget.roomId,
         outcome: outcomeLabel,
         audioOnly: widget.audioOnly,
+        outgoing: widget.outgoing,
+        durationSec: durationSec,
+        statusKey: outcomeKey,
       );
+      if (myId != AuthService.demoUserId && myId != 'demo' && CloudDatabase.instance.ready) {
+        unawaited(
+          CloudDatabase.instance.saveCanonicalCallRecord(
+            callId: widget.roomId,
+            callerUserId: widget.outgoing ? myId : widget.peerUserId,
+            callerName: widget.outgoing ? myName : widget.contactName,
+            recipientUserId: widget.outgoing ? widget.peerUserId : myId,
+            recipientName: widget.outgoing ? widget.contactName : myName,
+            mediaType: widget.audioOnly ? 'audio' : 'video',
+            outcome: outcomeKey,
+            initiatorUserId: fromRemoteEnd ? widget.peerUserId : myId,
+            connectedDurationSec: durationSec,
+            initiatedAt: _initiatedAt ?? DateTime.now(),
+            ringingAckAt: _ringingAckAt,
+            answeredAt: _answeredAt,
+            endedAt: DateTime.now(),
+            callerUid: widget.outgoing ? myUid : null,
+            recipientUid: widget.outgoing ? null : myUid,
+          ),
+        );
+      }
     }
     _call.removeListener(_syncGesturePipelineWithCall);
     await _remoteGestureSub?.cancel();
     _remoteGestureSub = null;
     await _remoteIslSub?.cancel();
     _remoteIslSub = null;
+    await _endedSub?.cancel();
+    _endedSub = null;
     _stopGesturePipeline();
-    if (mounted) await _call.hangUp();
+    if (mounted) {
+      await _call.hangUp(
+        notify: false,
+        notifyPeer: !fromRemoteEnd && _connectStarted,
+        reason: _call.connectionState == CallConnectionState.failed
+            ? 'CONNECT_FAILED'
+            : 'HANGUP',
+      );
+    }
   }
 
   Future<void> _toggleCaptions() async {
@@ -740,6 +890,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                         borderRadius: BorderRadius.circular(16),
                         child: _CallVideoStack(
                           call: _call,
+                          peerName: widget.contactName,
                           mediaConnected: mediaConnected,
                           showRemotePlaceholder: true,
                           localCaption:
@@ -750,7 +901,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                       ),
                     ),
                   ),
-                if (captionsEnabled && _call.canCaption) _SpeechStrip(call: _call),
+                if (captionsEnabled && _call.canCaption)
+                  _SpeechStrip(call: _call, peerName: widget.contactName),
                 if (_call.isActive)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -899,6 +1051,7 @@ class _VideoCallTopBar extends StatelessWidget {
 class _CallVideoStack extends StatefulWidget {
   const _CallVideoStack({
     required this.call,
+    required this.peerName,
     required this.mediaConnected,
     required this.showRemotePlaceholder,
     this.localCaption,
@@ -906,6 +1059,7 @@ class _CallVideoStack extends StatefulWidget {
   });
 
   final WebRtcCallService call;
+  final String peerName;
   final bool mediaConnected;
   final bool showRemotePlaceholder;
   final String? localCaption;
@@ -957,9 +1111,9 @@ class _CallVideoStackState extends State<_CallVideoStack> {
                               padding: const EdgeInsets.all(24),
                               child: Text(
                                 !call.remoteCameraEnabled
-                                    ? 'Partner turned camera off'
+                                    ? '${widget.peerName} turned off their camera'
                                     : (mediaConnected
-                                          ? 'Waiting for remote video…'
+                                          ? 'Waiting for ${widget.peerName}’s video…'
                                           : 'Connecting…'),
                                 style: const TextStyle(
                                   color: Colors.white70,
@@ -1006,23 +1160,23 @@ class _CallVideoStackState extends State<_CallVideoStack> {
                         color: Colors.black.withValues(alpha: 0.72),
                         borderRadius: BorderRadius.circular(999),
                       ),
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 5,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
+                            const Icon(
                               Icons.mic_off,
                               size: 14,
                               color: Color(0xFFFCA5A5),
                             ),
-                            SizedBox(width: 5),
+                            const SizedBox(width: 5),
                             Text(
-                              'Partner muted',
-                              style: TextStyle(
+                              '${widget.peerName} muted',
+                              style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12,
                               ),
@@ -1377,8 +1531,9 @@ class _RoundBtn extends StatelessWidget {
   }
 }
 class _SpeechStrip extends StatefulWidget {
-  const _SpeechStrip({required this.call});
+  const _SpeechStrip({required this.call, required this.peerName});
   final WebRtcCallService call;
+  final String peerName;
 
   @override
   State<_SpeechStrip> createState() => _SpeechStripState();
@@ -1450,7 +1605,7 @@ class _SpeechStripState extends State<_SpeechStrip> {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: local ? 'You  ' : 'Partner  ',
+                        text: local ? 'You  ' : '${widget.peerName}  ',
                         style: TextStyle(
                           color: local
                               ? const Color(0xff9dc9ff)

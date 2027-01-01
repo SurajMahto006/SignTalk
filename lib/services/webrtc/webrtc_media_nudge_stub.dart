@@ -9,3 +9,12 @@ Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
 }) async {
   return const WebRtcVideoDomStatus(elementFound: false);
 }
+
+Future<void> enforceLocalAudioMuted({
+  required String videoElementId,
+  required String audioElementId,
+}) async {}
+
+Future<void> cleanupCallAudioDom({String? keepAudioElementId}) async {}
+
+Future<String> inspectAudioTrackSettings(MediaStream? stream) async => '';

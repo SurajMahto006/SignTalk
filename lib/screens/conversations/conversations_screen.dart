@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/communication/chat_time.dart';
+import '../../services/communication/conversation_store.dart';
 import '../../services/contacts/contact_item.dart';
 import '../../services/isl/include_gloss_phrases.dart';
 import '../../services/isl/text_to_sign_reference.dart';
@@ -62,8 +64,10 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   static const _sentBubble = Color(0xFFDCECFF);
   static const _receivedBubble = Color(0xFFFFFFFF);
   static const _onlineGreen = Color(0xFF16A34A);
+  static const _reactionChoices = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
   final _inputController = TextEditingController();
+  final _searchController = TextEditingController();
   final _scrollController = ScrollController();
 
   bool _dictating = false;
@@ -80,6 +84,22 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   final List<StreamSubscription<dynamic>> _speechSubs = [];
   SpeechRecognitionService? _speechRecognition;
 
+  // Priority 5 & 6 states: reply, edit, search, starred filter, multi-select & smart scroll.
+  StoredChatMessage? _replyTarget;
+  StoredChatMessage? _editingMessage;
+  bool _searchOpen = false;
+  String _searchQuery = '';
+  int _activeMatchCursor = 0;
+  bool _starredOnly = false;
+  final Set<String> _selectedIds = {};
+  final Map<String, GlobalKey> _messageKeys = {};
+
+  bool _isNearBottom = true;
+  bool _showJumpToLatest = false;
+  int _unreadBelowCount = 0;
+  int _knownMessageCount = 0;
+  bool _markedInitialRead = false;
+
   String get _ownerId =>
       SignTalkScope.of(context).authService.currentUser?.userId ??
       AuthService.demoUserId;
@@ -93,15 +113,65 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           .spokenOutputEnabled;
       _loadedSpeakPreference = true;
     }
+    if (!_markedInitialRead) {
+      _markedInitialRead = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _markRead());
+    }
   }
 
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScrollChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _bindSpeechForComposer();
       _applyDraftFromScope();
+      _markRead();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant ConversationsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.contactName != widget.contactName) {
+      _replyTarget = null;
+      _editingMessage = null;
+      _selectedIds.clear();
+      _searchOpen = false;
+      _searchQuery = '';
+      _starredOnly = false;
+      _unreadBelowCount = 0;
+      _knownMessageCount = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _markRead());
+    }
+  }
+
+  void _markRead() {
+    if (!mounted) return;
+    unawaited(
+      SignTalkScope.of(context).conversations.markConversationRead(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+      ),
+    );
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final distFromBottom = pos.maxScrollExtent - pos.pixels;
+    final nearBottom = distFromBottom <= 72;
+    final shouldShowJump = distFromBottom > 120;
+    if (nearBottom != _isNearBottom || shouldShowJump != _showJumpToLatest) {
+      setState(() {
+        _isNearBottom = nearBottom;
+        _showJumpToLatest = shouldShowJump;
+        if (nearBottom) {
+          _unreadBelowCount = 0;
+        }
+      });
+    }
+    if (nearBottom) _markRead();
   }
 
   void _applyDraftFromScope() {
@@ -185,20 +255,44 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     if (speech != null) {
       unawaited(speech.stopListening());
     }
+    _scrollController.removeListener(_onScrollChanged);
     _inputController.dispose();
+    _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool force = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scrollController.hasClients) return;
+      if (!force && !_isNearBottom) return;
       _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
+      if (mounted && (_unreadBelowCount > 0 || _showJumpToLatest)) {
+        setState(() {
+          _unreadBelowCount = 0;
+          _showJumpToLatest = false;
+          _isNearBottom = true;
+        });
+      }
+      _markRead();
     });
+  }
+
+  void _jumpToMessageId(String messageId) {
+    final key = _messageKeys[messageId];
+    final ctx = key?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 260),
+        alignment: 0.4,
+        curve: Curves.easeOut,
+      );
+    }
   }
 
   Future<void> _sendMessage() async {
@@ -228,9 +322,45 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       return;
     }
 
+    final editing = _editingMessage;
+    if (editing != null) {
+      setState(() {
+        _editingMessage = null;
+        _inputController.clear();
+        _showEmojiBar = false;
+        _showSignBar = false;
+      });
+      final ok = await scope.conversations.editMessage(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+        messageId: editing.id,
+        newBody: text,
+      );
+      if (mounted && !ok) {
+        _showSnack('Could not edit that message.');
+      }
+      return;
+    }
+
     final kind = _pendingRecognizedSign
         ? ChatMessageKind.recognizedSign
         : (_pendingSpoken ? ChatMessageKind.spoken : ChatMessageKind.typed);
+
+    final reply = _replyTarget;
+    final replyRef = reply == null
+        ? null
+        : MessageReplyRef(
+            messageId: reply.cloudId ?? reply.id,
+            senderLabel: reply.fromMe
+                ? 'You'
+                : (targetContact?.name ?? widget.contactName),
+            snippet: reply.deletedForEveryone
+                ? 'Original message was deleted'
+                : (reply.body.length > 140
+                      ? '${reply.body.substring(0, 140)}…'
+                      : reply.body),
+            kind: reply.kind,
+          );
 
     _pendingRecognizedSign = false;
     _pendingSpoken = false;
@@ -238,6 +368,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     final ownerId = _ownerId;
     setState(() {
       _inputController.clear();
+      _replyTarget = null;
       _translateHint = null;
       _showEmojiBar = false;
       _showSignBar = false;
@@ -252,6 +383,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
         kind: kind.name,
         body: text,
         createdAt: DateTime.now(),
+        replyTo: replyRef,
       );
       if (mounted && !ok) {
         _showSnack('Message saved locally — check your internet connection.');
@@ -265,6 +397,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
         body: text,
         createdAt: DateTime.now(),
         fromMe: true,
+        replyTo: replyRef,
       );
       final sent = await widget.presence.sendChat(
         toUserId: targetPeerId,
@@ -283,7 +416,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       contactName: targetContact?.username ?? widget.contactName,
       preview: text,
     );
-    _scrollToBottom();
+    _scrollToBottom(force: true);
     if (!mounted) return;
     SignTalkScope.preferencesOf(context).triggerHapticIfEnabled();
 
@@ -531,6 +664,35 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                 ),
                 ListTile(
                   leading: const Icon(
+                    Icons.search_rounded,
+                    color: _primaryBlue,
+                  ),
+                  title: const Text('Search messages'),
+                  subtitle: const Text('Find text inside this conversation'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _searchOpen = true;
+                      _activeMatchCursor = 0;
+                    });
+                  },
+                ),
+                SwitchListTile(
+                  secondary: Icon(
+                    _starredOnly ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: _starredOnly ? const Color(0xFFD97706) : _primaryBlue,
+                  ),
+                  title: const Text('Starred messages only'),
+                  subtitle: const Text('Filter thread to saved important items'),
+                  activeThumbColor: _primaryBlue,
+                  value: _starredOnly,
+                  onChanged: (v) {
+                    setModalState(() {});
+                    setState(() => _starredOnly = v);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
                     Icons.person_outline_rounded,
                     color: _primaryBlue,
                   ),
@@ -624,6 +786,452 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     );
   }
 
+  String get _actorReactionKey {
+    final uid = SignTalkScope.of(context).contactsService?.isCloudBound == true
+        ? _ownerId
+        : _ownerId;
+    return uid.trim().toLowerCase();
+  }
+
+  void _setReplyTarget(StoredChatMessage msg) {
+    if (msg.deletedForEveryone) return;
+    setState(() {
+      _editingMessage = null;
+      _replyTarget = msg;
+    });
+  }
+
+  void _startEditing(StoredChatMessage msg) {
+    if (!msg.fromMe || msg.deletedForEveryone || msg.kind == 'call') return;
+    setState(() {
+      _replyTarget = null;
+      _editingMessage = msg;
+      _inputController.text = msg.body;
+      _inputController.selection = TextSelection.collapsed(
+        offset: _inputController.text.length,
+      );
+    });
+  }
+
+  void _toggleReaction(StoredChatMessage msg, String emoji) {
+    if (msg.deletedForEveryone) return;
+    unawaited(
+      SignTalkScope.of(context).conversations.toggleReaction(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+        actorKey: _actorReactionKey,
+        messageId: msg.id,
+        emoji: emoji,
+      ),
+    );
+  }
+
+  void _toggleSelection(StoredChatMessage msg) {
+    setState(() {
+      if (_selectedIds.contains(msg.id)) {
+        _selectedIds.remove(msg.id);
+      } else {
+        _selectedIds.add(msg.id);
+      }
+    });
+  }
+
+  Future<void> _showMessageActions(
+    StoredChatMessage msg,
+    ContactItem? currentContact,
+  ) async {
+    final scope = SignTalkScope.of(context);
+    final actorKey = _actorReactionKey;
+    final myReaction = msg.reactions[actorKey] ??
+        (msg.reactions.values.isNotEmpty && !msg.deletedForEveryone
+            ? msg.reactions[msg.reactions.keys.firstWhere(
+                (k) => k == actorKey,
+                orElse: () => '',
+              )]
+            : null);
+    final canTextActions = !msg.deletedForEveryone && msg.kind != 'call';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: SignTalkColors.border,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              if (!msg.deletedForEveryone)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final emoji in _reactionChoices)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                _toggleReaction(msg, emoji);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: myReaction == emoji
+                                      ? const Color(0xFFDCECFF)
+                                      : const Color(0xFFF5F6F8),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: myReaction == emoji
+                                        ? _primaryBlue
+                                        : Colors.transparent,
+                                  ),
+                                ),
+                                child: Text(
+                                  emoji,
+                                  style: const TextStyle(fontSize: 22),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (!msg.deletedForEveryone) const Divider(height: 12),
+              if (!msg.deletedForEveryone)
+                ListTile(
+                  leading: const Icon(Icons.reply_rounded, color: _primaryBlue),
+                  title: const Text('Reply'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _setReplyTarget(msg);
+                  },
+                ),
+              if (canTextActions) ...[
+                ListTile(
+                  leading: const Icon(Icons.forward_rounded, color: _primaryBlue),
+                  title: const Text('Forward'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_showForwardSheet(msg));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded, color: SignTalkColors.primaryText),
+                  title: const Text('Copy text'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    await Clipboard.setData(ClipboardData(text: msg.body));
+                    if (mounted) _showSnack('Copied to clipboard.');
+                  },
+                ),
+              ],
+              if (!msg.deletedForEveryone)
+                ListTile(
+                  leading: Icon(
+                    msg.starred ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: const Color(0xFFD97706),
+                  ),
+                  title: Text(msg.starred ? 'Unstar message' : 'Star message'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(
+                      scope.conversations.toggleStar(
+                        ownerId: _ownerId,
+                        contactName: widget.contactName,
+                        messageId: msg.id,
+                      ),
+                    );
+                  },
+                ),
+              if (msg.fromMe && canTextActions)
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined, color: _primaryBlue),
+                  title: const Text('Edit message'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _startEditing(msg);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(
+                  Icons.info_outline_rounded,
+                  color: SignTalkColors.secondaryText,
+                ),
+                title: const Text('Message info'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showMessageInfoSheet(msg, currentContact);
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.checklist_rounded,
+                  color: SignTalkColors.secondaryText,
+                ),
+                title: const Text('Select messages'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _toggleSelection(msg);
+                },
+              ),
+              ListTile(
+                leading: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: SignTalkColors.callRed,
+                ),
+                title: const Text('Delete for me'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(_confirmDelete(msg, everyone: false));
+                },
+              ),
+              if (msg.fromMe && !msg.deletedForEveryone && msg.kind != 'call')
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_forever_outlined,
+                    color: SignTalkColors.callRed,
+                  ),
+                  title: const Text('Delete for everyone'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_confirmDelete(msg, everyone: true));
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDelete(
+    StoredChatMessage msg, {
+    required bool everyone,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(everyone ? 'Delete for everyone?' : 'Delete for me?'),
+        content: Text(
+          everyone
+              ? 'This removes the message content for both participants.'
+              : 'This removes the message only from your view.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: SignTalkColors.callRed,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final store = SignTalkScope.of(context).conversations;
+    if (everyone) {
+      await store.deleteForEveryone(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+        messageId: msg.id,
+      );
+    } else {
+      await store.deleteForMe(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+        messageId: msg.id,
+      );
+    }
+  }
+
+  Future<void> _showForwardSheet(StoredChatMessage msg) async {
+    final scope = SignTalkScope.of(context);
+    final service = scope.contactsService;
+    final ownerId = _ownerId;
+    final cloudBound = service != null && service.isCloudBound;
+    final cloudPeers = cloudBound ? service.savedContacts : const <ContactItem>[];
+    final localPeers = cloudBound
+        ? const <String>[]
+        : scope.contacts.contactsFor(ownerId);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
+              child: Text(
+                'Forward to contact',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: SignTalkColors.primaryText,
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            if (cloudPeers.isEmpty && localPeers.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('No accepted contacts available.'),
+              )
+            else
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final c in cloudPeers)
+                      ListTile(
+                        leading: _ContactAvatar(
+                          name: c.name,
+                          photoUrl: c.photoUrl,
+                          isOnline: c.isPresenceOnline(),
+                        ),
+                        title: Text(c.name),
+                        subtitle: Text(c.displayHandle),
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          await scope.conversations.sendSharedMessage(
+                            ownerId: ownerId,
+                            peerUserId: c.username,
+                            peerAuthUid: c.authUid,
+                            kind: msg.kind,
+                            body: msg.body,
+                            createdAt: DateTime.now(),
+                            forwarded: true,
+                          );
+                          if (mounted) _showSnack('Forwarded to ${c.name}.');
+                        },
+                      ),
+                    for (final name in localPeers)
+                      ListTile(
+                        leading: _ContactAvatar(name: name),
+                        title: Text(name),
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          await scope.conversations.append(
+                            ownerId: ownerId,
+                            contactName: name,
+                            kind: msg.kind,
+                            body: msg.body,
+                            createdAt: DateTime.now(),
+                            fromMe: true,
+                            forwarded: true,
+                          );
+                          if (mounted) _showSnack('Forwarded to $name.');
+                        },
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMessageInfoSheet(StoredChatMessage msg, ContactItem? contact) {
+    final typeLabel = switch (msg.kind) {
+      'recognizedSign' => 'ISL Sign-to-Text',
+      'spoken' => 'Speech-to-Text',
+      'call' => 'Call event',
+      _ => 'Typed message',
+    };
+    final deliveryLabel = msg.sendFailed
+        ? 'Failed to sync — saved locally on device'
+        : (msg.cloudId != null
+              ? 'Synced & delivered to shared conversation'
+              : 'Saved locally on device');
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Message Info',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: SignTalkColors.primaryText,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _InfoRow(
+                label: 'Sender',
+                value: msg.fromMe ? 'You' : (contact?.name ?? widget.contactName),
+              ),
+              _InfoRow(label: 'Type', value: typeLabel),
+              _InfoRow(
+                label: 'Sent',
+                value:
+                    '${chatDayLabel(msg.createdAt.toLocal(), DateTime.now())}, ${_formatTime(msg.createdAt.toLocal())}',
+              ),
+              if (msg.editedAt != null)
+                _InfoRow(
+                  label: 'Edited',
+                  value:
+                      '${chatDayLabel(msg.editedAt!.toLocal(), DateTime.now())}, ${_formatTime(msg.editedAt!.toLocal())}',
+                ),
+              _InfoRow(label: 'Delivery', value: deliveryLabel),
+              if (msg.forwarded)
+                const _InfoRow(label: 'Provenance', value: 'Forwarded message'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleMultiDelete(List<StoredChatMessage> messages) async {
+    final ids = _selectedIds.toList();
+    setState(() => _selectedIds.clear());
+    final store = SignTalkScope.of(context).conversations;
+    for (final id in ids) {
+      await store.deleteForMe(
+        ownerId: _ownerId,
+        contactName: widget.contactName,
+        messageId: id,
+      );
+    }
+    if (mounted) _showSnack('Removed ${ids.length} message(s) from your view.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final contactsService = SignTalkScope.of(context).contactsService;
@@ -639,26 +1247,88 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       color: _chatBg,
       child: Column(
         children: [
-          _ConversationsHeader(
-            contactName: widget.contactName,
-            showBackButton: widget.showBackButton,
-            onBack: widget.onBack,
-            onTapProfile: (contact) => _showContactInfoSheet(contact),
-            onAudioCall: widget.onOpenAudioCall,
-            onVideoCall: widget.onOpenVideoCall,
-            onMore: (contact) => _showMoreOptions(contact),
-          ),
+          if (_selectedIds.isNotEmpty)
+            _SelectionHeaderBar(
+              count: _selectedIds.length,
+              onClose: () => setState(() => _selectedIds.clear()),
+              onCopy: () async {
+                final all = SignTalkScope.of(context).conversations.messagesFor(
+                  ownerId: _ownerId,
+                  contactName: widget.contactName,
+                );
+                final picked = all
+                    .where((m) => _selectedIds.contains(m.id) && !m.deletedForEveryone)
+                    .map((m) => m.body)
+                    .join('\n');
+                setState(() => _selectedIds.clear());
+                if (picked.isNotEmpty) {
+                  await Clipboard.setData(ClipboardData(text: picked));
+                  if (mounted) _showSnack('Copied selected text.');
+                }
+              },
+              onStar: () {
+                final store = SignTalkScope.of(context).conversations;
+                final ids = _selectedIds.toList();
+                setState(() => _selectedIds.clear());
+                for (final id in ids) {
+                  unawaited(
+                    store.toggleStar(
+                      ownerId: _ownerId,
+                      contactName: widget.contactName,
+                      messageId: id,
+                    ),
+                  );
+                }
+              },
+              onDelete: () {
+                final all = SignTalkScope.of(context).conversations.messagesFor(
+                  ownerId: _ownerId,
+                  contactName: widget.contactName,
+                );
+                unawaited(_handleMultiDelete(all));
+              },
+            )
+          else
+            _ConversationsHeader(
+              contactName: widget.contactName,
+              showBackButton: widget.showBackButton,
+              onBack: widget.onBack,
+              onTapProfile: (contact) => _showContactInfoSheet(contact),
+              onAudioCall: widget.onOpenAudioCall,
+              onVideoCall: widget.onOpenVideoCall,
+              onMore: (contact) => _showMoreOptions(contact),
+            ),
           const Divider(height: 1, color: SignTalkColors.border),
           Expanded(
             child: ListenableBuilder(
               listenable: SignTalkScope.of(context).conversations,
               builder: (context, _) {
-                final messages = SignTalkScope.of(context).conversations
+                final allMessages = SignTalkScope.of(context).conversations
                     .messagesFor(
                       ownerId: _ownerId,
                       contactName: widget.contactName,
                     );
-                if (messages.isEmpty) {
+
+                // Track new messages without hijacking scroll if user is reading history.
+                if (allMessages.length > _knownMessageCount) {
+                  final delta = allMessages.length - _knownMessageCount;
+                  final latestFromPeer =
+                      allMessages.isNotEmpty && !allMessages.last.fromMe;
+                  _knownMessageCount = allMessages.length;
+                  if (_isNearBottom) {
+                    _scrollToBottom(force: true);
+                  } else if (latestFromPeer) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        setState(() => _unreadBelowCount += delta);
+                      }
+                    });
+                  }
+                } else if (allMessages.length != _knownMessageCount) {
+                  _knownMessageCount = allMessages.length;
+                }
+
+                if (allMessages.isEmpty) {
                   return _EmptyConversation(
                     contactName: currentContact?.name ?? widget.contactName,
                     isOnline: currentContact?.isPresenceOnline() ?? false,
@@ -674,66 +1344,281 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                   );
                 }
 
-                return LayoutBuilder(
-                  builder: (context, listConstraints) {
-                    final maxBubbleWidth = math.min(
-                      listConstraints.maxWidth * 0.78,
-                      560.0,
-                    );
-                    return ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                      itemCount: messages.length,
-                      itemBuilder: (context, index) {
-                        final saved = messages[index];
-                        final date = saved.createdAt.toLocal();
-                        final prev = index > 0 ? messages[index - 1] : null;
-                        final prevDate = prev?.createdAt.toLocal();
-                        final firstOfDay =
-                            prevDate == null ||
-                            !DateUtils.isSameDay(prevDate, date);
-                        final groupedWithPrev =
-                            !firstOfDay &&
-                            prev != null &&
-                            prev.fromMe == saved.fromMe;
-                        final kind = ChatMessageKind.values.firstWhere(
-                          (k) => k.name == saved.kind,
-                          orElse: () => ChatMessageKind.typed,
-                        );
-                        return Column(
+                final visibleMessages = _starredOnly
+                    ? allMessages.where((m) => m.starred).toList()
+                    : allMessages;
+                final queryClean = _searchQuery.trim().toLowerCase();
+                final matchedIndices = <int>[
+                  if (queryClean.isNotEmpty)
+                    for (var i = 0; i < visibleMessages.length; i++)
+                      if (!visibleMessages[i].deletedForEveryone &&
+                          visibleMessages[i].body.toLowerCase().contains(queryClean))
+                        i,
+                ];
+                final activeMatchedMsgIdx = matchedIndices.isEmpty
+                    ? -1
+                    : matchedIndices[_activeMatchCursor.clamp(0, matchedIndices.length - 1)];
+
+                return Column(
+                  children: [
+                    if (_searchOpen)
+                      _SearchMessagesBar(
+                        controller: _searchController,
+                        matchCount: matchedIndices.length,
+                        currentMatch: matchedIndices.isEmpty
+                            ? 0
+                            : _activeMatchCursor.clamp(0, matchedIndices.length - 1) + 1,
+                        onChanged: (q) => setState(() {
+                          _searchQuery = q;
+                          _activeMatchCursor = 0;
+                        }),
+                        onPrev: matchedIndices.isEmpty
+                            ? null
+                            : () {
+                                setState(() {
+                                  _activeMatchCursor =
+                                      (_activeMatchCursor - 1 + matchedIndices.length) %
+                                      matchedIndices.length;
+                                });
+                                _jumpToMessageId(
+                                  visibleMessages[matchedIndices[_activeMatchCursor]].id,
+                                );
+                              },
+                        onNext: matchedIndices.isEmpty
+                            ? null
+                            : () {
+                                setState(() {
+                                  _activeMatchCursor =
+                                      (_activeMatchCursor + 1) % matchedIndices.length;
+                                });
+                                _jumpToMessageId(
+                                  visibleMessages[matchedIndices[_activeMatchCursor]].id,
+                                );
+                              },
+                        onClose: () => setState(() {
+                          _searchOpen = false;
+                          _searchQuery = '';
+                          _searchController.clear();
+                        }),
+                      ),
+                    if (_starredOnly)
+                      Container(
+                        width: double.infinity,
+                        color: const Color(0xFFFFFBEB),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        child: Row(
                           children: [
-                            if (firstOfDay)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 16,
+                              color: Color(0xFFD97706),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Showing ${visibleMessages.length} starred message(s)',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF92400E),
                                 ),
-                                child: _DatePill(
-                                  label: chatDayLabel(date, DateTime.now()),
-                                ),
-                              ),
-                            Padding(
-                              padding: EdgeInsets.only(
-                                top: firstOfDay ? 0 : (groupedWithPrev ? 3 : 10),
-                              ),
-                              child: _ChatBubble(
-                                maxWidth: maxBubbleWidth,
-                                message: ChatMessage(
-                                  body: saved.body,
-                                  kind: kind,
-                                  timeLabel: _formatTime(date),
-                                  fromMe: saved.fromMe,
-                                  showDelivered:
-                                      saved.fromMe && saved.cloudId != null,
-                                ),
-                                onSpeak: () =>
-                                    unawaited(_speakMessage(saved.body)),
                               ),
                             ),
+                            TextButton(
+                              onPressed: () => setState(() => _starredOnly = false),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              child: const Text('Show all'),
+                            ),
                           ],
-                        );
-                      },
-                    );
-                  },
+                        ),
+                      ),
+                    Expanded(
+                      child: visibleMessages.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'No starred messages yet.',
+                                style: TextStyle(color: SignTalkColors.secondaryText),
+                              ),
+                            )
+                          : Stack(
+                              children: [
+                                LayoutBuilder(
+                                  builder: (context, listConstraints) {
+                                    final maxBubbleWidth = math.min(
+                                      listConstraints.maxWidth * 0.78,
+                                      560.0,
+                                    );
+                                    return ListView.builder(
+                                      controller: _scrollController,
+                                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+                                      itemCount: visibleMessages.length,
+                                      itemBuilder: (context, index) {
+                                        final saved = visibleMessages[index];
+                                        final key = _messageKeys.putIfAbsent(
+                                          saved.id,
+                                          () => GlobalKey(),
+                                        );
+                                        if (saved.cloudId != null) {
+                                          _messageKeys[saved.cloudId!] = key;
+                                        }
+                                        final date = saved.createdAt.toLocal();
+                                        final prev = index > 0 ? visibleMessages[index - 1] : null;
+                                        final prevDate = prev?.createdAt.toLocal();
+                                        final firstOfDay =
+                                            prevDate == null ||
+                                            !DateUtils.isSameDay(prevDate, date);
+                                        final groupedWithPrev =
+                                            !firstOfDay &&
+                                            prev != null &&
+                                            prev.fromMe == saved.fromMe &&
+                                            prev.kind != 'call' &&
+                                            saved.kind != 'call';
+                                        final isHighlighted = index == activeMatchedMsgIdx;
+                                        final isSelected = _selectedIds.contains(saved.id);
+                                        final replySnippet = saved.replyTo == null
+                                            ? null
+                                            : ConversationStore.resolveReplySnippet(
+                                                allMessages,
+                                                saved.replyTo!,
+                                              );
+
+                                        return Column(
+                                          key: key,
+                                          children: [
+                                            if (firstOfDay)
+                                              Padding(
+                                                padding: const EdgeInsets.symmetric(
+                                                  vertical: 10,
+                                                ),
+                                                child: _DatePill(
+                                                  label: chatDayLabel(date, DateTime.now()),
+                                                ),
+                                              ),
+                                            Padding(
+                                              padding: EdgeInsets.only(
+                                                top: firstOfDay
+                                                    ? 0
+                                                    : (groupedWithPrev ? 3 : 10),
+                                              ),
+                                              child: saved.kind == 'call'
+                                                  ? _CallHistoryCard(
+                                                      summary: saved.body,
+                                                      timeLabel: _formatTime(date),
+                                                      callMeta: saved.callMeta,
+                                                      starred: saved.starred,
+                                                      onCallBack: () {
+                                                        final media = saved.callMeta?['mediaType']
+                                                            ?.toString();
+                                                        if (media == 'audio' &&
+                                                            widget.onOpenAudioCall != null) {
+                                                          widget.onOpenAudioCall!();
+                                                        } else {
+                                                          widget.onOpenVideoCall();
+                                                        }
+                                                      },
+                                                      onLongPress: () => _showMessageActions(
+                                                        saved,
+                                                        currentContact,
+                                                      ),
+                                                    )
+                                                  : _SwipeToReplyRow(
+                                                      enabled: !saved.deletedForEveryone &&
+                                                          _selectedIds.isEmpty,
+                                                      onReply: () => _setReplyTarget(saved),
+                                                      child: _InteractiveBubbleContainer(
+                                                        selected: isSelected,
+                                                        highlighted: isHighlighted,
+                                                        onTap: _selectedIds.isNotEmpty
+                                                            ? () => _toggleSelection(saved)
+                                                            : null,
+                                                        onLongPress: () => _showMessageActions(
+                                                          saved,
+                                                          currentContact,
+                                                        ),
+                                                        onSecondaryTap: () =>
+                                                            _showMessageActions(
+                                                              saved,
+                                                              currentContact,
+                                                            ),
+                                                        child: _ChatBubble(
+                                                          maxWidth: maxBubbleWidth,
+                                                          stored: saved,
+                                                          timeLabel: _formatTime(date),
+                                                          resolvedReplySnippet: replySnippet,
+                                                          onTapReplyQuote: saved.replyTo == null
+                                                              ? null
+                                                              : () => _jumpToMessageId(
+                                                                    saved.replyTo!.messageId,
+                                                                  ),
+                                                          onTapReaction: (emoji) =>
+                                                              _toggleReaction(saved, emoji),
+                                                          onSpeak: () =>
+                                                              unawaited(_speakMessage(saved.body)),
+                                                        ),
+                                                      ),
+                                                    ),
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    );
+                                  },
+                                ),
+                                if (_showJumpToLatest || _unreadBelowCount > 0)
+                                  Positioned(
+                                    right: 12,
+                                    bottom: 10,
+                                    child: Material(
+                                      elevation: 3,
+                                      borderRadius: BorderRadius.circular(20),
+                                      color: Colors.white,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(20),
+                                        onTap: () => _scrollToBottom(force: true),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 7,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            borderRadius: BorderRadius.circular(20),
+                                            border: Border.all(color: SignTalkColors.border),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(
+                                                Icons.keyboard_arrow_down_rounded,
+                                                size: 18,
+                                                color: _primaryBlue,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                _unreadBelowCount > 0
+                                                    ? '$_unreadBelowCount new'
+                                                    : 'Latest',
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: _primaryBlue,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ],
                 );
               },
             ),
@@ -754,6 +1639,25 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               ),
             )
           else ...[
+            if (_editingMessage != null)
+              _ReplyEditBanner(
+                icon: Icons.edit_outlined,
+                title: 'Editing message',
+                preview: _editingMessage!.body,
+                onCancel: () => setState(() {
+                  _editingMessage = null;
+                  _inputController.clear();
+                }),
+              )
+            else if (_replyTarget != null)
+              _ReplyEditBanner(
+                icon: Icons.reply_rounded,
+                title: _replyTarget!.fromMe
+                    ? 'Replying to You'
+                    : 'Replying to ${currentContact?.name ?? widget.contactName}',
+                preview: _replyTarget!.body,
+                onCancel: () => setState(() => _replyTarget = null),
+              ),
             if (_dictating && _speechStatus.isNotEmpty)
               _ComposerStatusStrip(
                 icon: Icons.mic,
@@ -778,6 +1682,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               dictating: _dictating,
               showEmoji: _showEmojiBar,
               showSign: _showSignBar,
+              editing: _editingMessage != null,
               onTextChanged: (v) => setState(() {
                 if (_dictating) _dictationEdited = true;
                 if (_showSignBar) {
@@ -845,7 +1750,7 @@ class _ConversationsHeader extends StatelessWidget {
     return Material(
       color: Colors.white,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(showBackButton ? 4 : 14, 6, 6, 6),
+        padding: EdgeInsets.fromLTRB(showBackButton ? 2 : 14, 6, 4, 6),
         child: Row(
           children: [
             if (showBackButton)
@@ -856,7 +1761,8 @@ class _ConversationsHeader extends StatelessWidget {
                   color: SignTalkColors.primaryText,
                 ),
                 tooltip: 'Back to chats',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
                 onPressed: onBack,
               ),
             Expanded(
@@ -865,7 +1771,7 @@ class _ConversationsHeader extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
+                    horizontal: 2,
                     vertical: 4,
                   ),
                   child: Row(
@@ -875,7 +1781,7 @@ class _ConversationsHeader extends StatelessWidget {
                         photoUrl: contact?.photoUrl ?? '',
                         isOnline: isOnline,
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -939,17 +1845,19 @@ class _ConversationsHeader extends StatelessWidget {
                   size: 21,
                 ),
                 tooltip: 'Audio call $displayTitle',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
                 onPressed: onAudioCall,
               ),
             IconButton(
               icon: const Icon(
                 Icons.videocam_outlined,
                 color: _ConversationsScreenState._primaryBlue,
-                size: 24,
+                size: 23,
               ),
               tooltip: 'Video call $displayTitle',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
               onPressed: onVideoCall,
             ),
             IconButton(
@@ -959,7 +1867,8 @@ class _ConversationsHeader extends StatelessWidget {
                 size: 22,
               ),
               tooltip: 'Conversation options',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
               onPressed: () => onMore(contact),
             ),
           ],
@@ -1055,18 +1964,27 @@ class _DatePill extends StatelessWidget {
 
 class _ChatBubble extends StatelessWidget {
   const _ChatBubble({
-    required this.message,
+    required this.stored,
+    required this.timeLabel,
     required this.maxWidth,
     required this.onSpeak,
+    required this.onTapReaction,
+    this.resolvedReplySnippet,
+    this.onTapReplyQuote,
   });
 
-  final ChatMessage message;
+  final StoredChatMessage stored;
+  final String timeLabel;
   final double maxWidth;
   final VoidCallback onSpeak;
+  final ValueChanged<String> onTapReaction;
+  final String? resolvedReplySnippet;
+  final VoidCallback? onTapReplyQuote;
 
   @override
   Widget build(BuildContext context) {
-    final fromMe = message.fromMe;
+    final fromMe = stored.fromMe;
+    final deleted = stored.deletedForEveryone;
     final bgColor = fromMe
         ? _ConversationsScreenState._sentBubble
         : _ConversationsScreenState._receivedBubble;
@@ -1081,120 +1999,757 @@ class _ChatBubble extends StatelessWidget {
       bottomRight: Radius.circular(fromMe ? 4 : 14),
     );
 
-    final showSourceBadge = message.kind != ChatMessageKind.typed;
-    final sourceIcon = message.kind == ChatMessageKind.recognizedSign
+    final kind = ChatMessageKind.values.firstWhere(
+      (k) => k.name == stored.kind,
+      orElse: () => ChatMessageKind.typed,
+    );
+    final showSourceBadge = !deleted && kind != ChatMessageKind.typed;
+    final sourceIcon = kind == ChatMessageKind.recognizedSign
         ? Icons.back_hand_outlined
         : Icons.mic_none_outlined;
-    final sourceLabel = message.kind == ChatMessageKind.recognizedSign
+    final sourceLabel = kind == ChatMessageKind.recognizedSign
         ? 'Signed'
         : 'Spoken';
 
+    final reactionCounts = <String, int>{};
+    for (final emoji in stored.reactions.values) {
+      if (emoji.isNotEmpty) {
+        reactionCounts[emoji] = (reactionCounts[emoji] ?? 0) + 1;
+      }
+    }
+
     return Align(
       alignment: fromMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth, minWidth: 88),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: radius,
-            border: Border.all(color: borderColor, width: 0.8),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
-            child: IntrinsicWidth(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (showSourceBadge) ...[
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            sourceIcon,
-                            size: 13,
-                            color: _ConversationsScreenState._primaryBlue,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            sourceLabel,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: _ConversationsScreenState._primaryBlue,
+      child: Column(
+        crossAxisAlignment: fromMe
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth, minWidth: 88),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bgColor,
+                borderRadius: radius,
+                border: Border.all(color: borderColor, width: 0.8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
+                child: IntrinsicWidth(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!deleted && stored.forwarded) ...[
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.shortcut_rounded,
+                              size: 13,
+                              color: SignTalkColors.secondaryText,
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                  ],
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      message.body,
-                      softWrap: true,
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        height: 1.38,
-                        color: SignTalkColors.primaryText,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Semantics(
-                          button: true,
-                          label: 'Speak message',
-                          child: InkWell(
-                            onTap: onSpeak,
-                            borderRadius: BorderRadius.circular(12),
-                            child: const Tooltip(
-                              message: 'Speak message',
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 2,
-                                ),
-                                child: Icon(
-                                  Icons.volume_up_outlined,
-                                  size: 16,
-                                  color: SignTalkColors.secondaryText,
+                            SizedBox(width: 4),
+                            Text(
+                              'Forwarded',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontStyle: FontStyle.italic,
+                                color: SignTalkColors.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                      ],
+                      if (!deleted && stored.replyTo != null) ...[
+                        InkWell(
+                          onTap: onTapReplyQuote,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+                            decoration: BoxDecoration(
+                              color: fromMe
+                                  ? Colors.white.withValues(alpha: 0.65)
+                                  : const Color(0xFFF3F5F8),
+                              borderRadius: BorderRadius.circular(8),
+                              border: const Border(
+                                left: BorderSide(
+                                  color: _ConversationsScreenState._primaryBlue,
+                                  width: 3,
                                 ),
                               ),
                             ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  stored.replyTo!.senderLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color:
+                                        _ConversationsScreenState._primaryBlue,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  resolvedReplySnippet ?? stored.replyTo!.snippet,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: SignTalkColors.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          message.timeLabel,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            color: SignTalkColors.secondaryText,
-                          ),
-                        ),
-                        if (fromMe && message.showDelivered) ...[
-                          const SizedBox(width: 4),
-                          const Icon(
-                            Icons.done_rounded,
-                            size: 15,
-                            color: _ConversationsScreenState._primaryBlue,
-                          ),
-                        ],
+                        const SizedBox(height: 6),
                       ],
+                      if (showSourceBadge) ...[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                sourceIcon,
+                                size: 13,
+                                color: _ConversationsScreenState._primaryBlue,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                sourceLabel,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: _ConversationsScreenState._primaryBlue,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                      ],
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          deleted ? 'This message was deleted' : stored.body,
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            height: 1.38,
+                            fontStyle: deleted
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            color: deleted
+                                ? SignTalkColors.secondaryText
+                                : SignTalkColors.primaryText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!deleted)
+                              Semantics(
+                                button: true,
+                                label: 'Speak message',
+                                child: InkWell(
+                                  onTap: onSpeak,
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: const Tooltip(
+                                    message: 'Speak message',
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: Icon(
+                                        Icons.volume_up_outlined,
+                                        size: 16,
+                                        color: SignTalkColors.secondaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (stored.starred) ...[
+                              const SizedBox(width: 3),
+                              const Icon(
+                                Icons.star_rounded,
+                                size: 13,
+                                color: Color(0xFFD97706),
+                              ),
+                            ],
+                            if (!deleted && stored.editedAt != null) ...[
+                              const SizedBox(width: 4),
+                              const Text(
+                                'Edited',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: SignTalkColors.secondaryText,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            Text(
+                              timeLabel,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: SignTalkColors.secondaryText,
+                              ),
+                            ),
+                            if (fromMe && stored.sendFailed) ...[
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.error_outline_rounded,
+                                size: 14,
+                                color: SignTalkColors.callRed,
+                              ),
+                            ] else if (fromMe && stored.cloudId != null) ...[
+                              const SizedBox(width: 4),
+                              const Icon(
+                                Icons.done_rounded,
+                                size: 15,
+                                color: _ConversationsScreenState._primaryBlue,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (!deleted && reactionCounts.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  for (final entry in reactionCounts.entries)
+                    InkWell(
+                      onTap: () => onTapReaction(entry.key),
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: SignTalkColors.border),
+                        ),
+                        child: Text(
+                          entry.value > 1
+                              ? '${entry.key} ${entry.value}'
+                              : entry.key,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SwipeToReplyRow extends StatefulWidget {
+  const _SwipeToReplyRow({
+    required this.enabled,
+    required this.onReply,
+    required this.child,
+  });
+
+  final bool enabled;
+  final VoidCallback onReply;
+  final Widget child;
+
+  @override
+  State<_SwipeToReplyRow> createState() => _SwipeToReplyRowState();
+}
+
+class _SwipeToReplyRowState extends State<_SwipeToReplyRow> {
+  double _dragX = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragUpdate: (details) {
+        if (details.delta.dx > 0 || _dragX > 0) {
+          setState(() {
+            _dragX = (_dragX + details.delta.dx).clamp(0.0, 56.0);
+          });
+        }
+      },
+      onHorizontalDragEnd: (_) {
+        if (_dragX >= 36) {
+          widget.onReply();
+        }
+        if (_dragX != 0) {
+          setState(() => _dragX = 0);
+        }
+      },
+      onHorizontalDragCancel: () {
+        if (_dragX != 0) setState(() => _dragX = 0);
+      },
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          if (_dragX > 6)
+            Opacity(
+              opacity: (_dragX / 44).clamp(0.0, 1.0),
+              child: const Padding(
+                padding: EdgeInsets.only(left: 4),
+                child: Icon(
+                  Icons.reply_rounded,
+                  size: 20,
+                  color: _ConversationsScreenState._primaryBlue,
+                ),
+              ),
+            ),
+          Transform.translate(
+            offset: Offset(_dragX, 0),
+            child: widget.child,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InteractiveBubbleContainer extends StatelessWidget {
+  const _InteractiveBubbleContainer({
+    required this.selected,
+    required this.highlighted,
+    required this.onLongPress,
+    required this.onSecondaryTap,
+    required this.child,
+    this.onTap,
+  });
+
+  final bool selected;
+  final bool highlighted;
+  final VoidCallback? onTap;
+  final VoidCallback onLongPress;
+  final VoidCallback onSecondaryTap;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      onSecondaryTap: onSecondaryTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0x26087BEA)
+              : (highlighted ? const Color(0x26F59E0B) : Colors.transparent),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _CallHistoryCard extends StatelessWidget {
+  const _CallHistoryCard({
+    required this.summary,
+    required this.timeLabel,
+    required this.callMeta,
+    required this.starred,
+    required this.onCallBack,
+    required this.onLongPress,
+  });
+
+  final String summary;
+  final String timeLabel;
+  final Map<String, dynamic>? callMeta;
+  final bool starred;
+  final VoidCallback onCallBack;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = callMeta?['mediaType']?.toString() ?? 'video';
+    final isAudio = media == 'audio' || callMeta?['audioOnly'] == true;
+    final outcome = callMeta?['outcome']?.toString() ?? 'completed';
+    final isWarning =
+        outcome == 'missed' || outcome == 'declined' || outcome == 'failed';
+
+    return Center(
+      child: GestureDetector(
+        onLongPress: onLongPress,
+        onSecondaryTap: onLongPress,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: SignTalkColors.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: isWarning
+                      ? const Color(0xFFFEE2E2)
+                      : const Color(0xFFEAF3FF),
+                  child: Icon(
+                    isAudio
+                        ? Icons.call_outlined
+                        : Icons.videocam_outlined,
+                    size: 16,
+                    color: isWarning
+                        ? SignTalkColors.callRed
+                        : _ConversationsScreenState._primaryBlue,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              summary,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: SignTalkColors.primaryText,
+                              ),
+                            ),
+                          ),
+                          if (starred) ...[
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 13,
+                              color: Color(0xFFD97706),
+                            ),
+                          ],
+                        ],
+                      ),
+                      Text(
+                        timeLabel,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: SignTalkColors.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: onCallBack,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('Call back'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReplyEditBanner extends StatelessWidget {
+  const _ReplyEditBanner({
+    required this.icon,
+    required this.title,
+    required this.preview,
+    required this.onCancel,
+  });
+
+  final IconData icon;
+  final String title;
+  final String preview;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF3F6FA),
+          borderRadius: BorderRadius.circular(10),
+          border: const Border(
+            left: BorderSide(
+              color: _ConversationsScreenState._primaryBlue,
+              width: 3,
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: _ConversationsScreenState._primaryBlue,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _ConversationsScreenState._primaryBlue,
+                    ),
+                  ),
+                  Text(
+                    preview,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: SignTalkColors.secondaryText,
                     ),
                   ),
                 ],
               ),
             ),
-          ),
+            IconButton(
+              onPressed: onCancel,
+              tooltip: 'Cancel',
+              icon: const Icon(Icons.close, size: 18),
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+class _SelectionHeaderBar extends StatelessWidget {
+  const _SelectionHeaderBar({
+    required this.count,
+    required this.onClose,
+    required this.onCopy,
+    required this.onStar,
+    required this.onDelete,
+  });
+
+  final int count;
+  final VoidCallback onClose;
+  final VoidCallback onCopy;
+  final VoidCallback onStar;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFEAF3FF),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: onClose,
+              tooltip: 'Cancel selection',
+              icon: const Icon(Icons.close),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            ),
+            Expanded(
+              child: Text(
+                '$count selected',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: SignTalkColors.primaryText,
+                ),
+              ),
+            ),
+            IconButton(
+              onPressed: onStar,
+              tooltip: 'Star selected',
+              icon: const Icon(Icons.star_outline_rounded),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            ),
+            IconButton(
+              onPressed: onCopy,
+              tooltip: 'Copy selected',
+              icon: const Icon(Icons.copy_rounded),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            ),
+            IconButton(
+              onPressed: onDelete,
+              tooltip: 'Delete selected',
+              icon: const Icon(Icons.delete_outline_rounded, color: SignTalkColors.callRed),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchMessagesBar extends StatelessWidget {
+  const _SearchMessagesBar({
+    required this.controller,
+    required this.matchCount,
+    required this.currentMatch,
+    required this.onChanged,
+    required this.onClose,
+    this.onPrev,
+    this.onNext,
+  });
+
+  final TextEditingController controller;
+  final int matchCount;
+  final int currentMatch;
+  final ValueChanged<String> onChanged;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              onChanged: onChanged,
+              decoration: InputDecoration(
+                hintText: 'Search in conversation…',
+                isDense: true,
+                filled: true,
+                fillColor: const Color(0xFFF5F6F8),
+                prefixIcon: const Icon(Icons.search, size: 18),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+          if (controller.text.trim().isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Text(
+              '$currentMatch/$matchCount',
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: SignTalkColors.secondaryText,
+              ),
+            ),
+            IconButton(
+              onPressed: onPrev,
+              tooltip: 'Previous match',
+              icon: const Icon(Icons.keyboard_arrow_up_rounded),
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            ),
+            IconButton(
+              onPressed: onNext,
+              tooltip: 'Next match',
+              icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+            ),
+          ],
+          IconButton(
+            onPressed: onClose,
+            tooltip: 'Close search',
+            icon: const Icon(Icons.close),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 88,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: SignTalkColors.secondaryText,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 13.5,
+                color: SignTalkColors.primaryText,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1211,12 +2766,14 @@ class _CompactComposer extends StatelessWidget {
     required this.onToggleSign,
     required this.onToggleMic,
     required this.onSend,
+    this.editing = false,
   });
 
   final TextEditingController controller;
   final bool dictating;
   final bool showEmoji;
   final bool showSign;
+  final bool editing;
   final ValueChanged<String> onTextChanged;
   final VoidCallback onToggleEmoji;
   final VoidCallback onToggleSign;
@@ -1319,11 +2876,11 @@ class _CompactComposer extends StatelessWidget {
                   child: InkWell(
                     onTap: onSend,
                     customBorder: const CircleBorder(),
-                    child: const SizedBox(
+                    child: SizedBox(
                       width: 48,
                       height: 48,
                       child: Icon(
-                        Icons.send_rounded,
+                        editing ? Icons.check_rounded : Icons.send_rounded,
                         color: Colors.white,
                         size: 20,
                       ),

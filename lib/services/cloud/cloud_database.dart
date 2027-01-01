@@ -1155,6 +1155,204 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
+  Stream<List<Map<String, dynamic>>> watchCloudCalls(String authUid) {
+    if (!ready || authUid.isEmpty) return const Stream.empty();
+    return FirebaseFirestore.instance
+        .collection('calls')
+        .where('participantUids', arrayContains: authUid)
+        .limit(50)
+        .snapshots()
+        .map((snap) => [
+              for (final doc in snap.docs) {...doc.data(), 'callId': doc.id},
+            ]);
+  }
+
+  Future<void> createInitialCallRecord({
+    required String callId,
+    required String callerUserId,
+    required String callerName,
+    required String recipientUserId,
+    required String recipientName,
+    required String mediaType,
+    required DateTime initiatedAt,
+  }) async {
+    if (!ready || callId.trim().isEmpty) return;
+    final cleanCaller = callerUserId.trim().toLowerCase().replaceAll('@', '');
+    final cleanRecipient = recipientUserId.trim().toLowerCase().replaceAll('@', '');
+    final myUid = currentAuthUid;
+    if (myUid == null || myUid.isEmpty || cleanCaller.isEmpty || cleanRecipient.isEmpty) {
+      return;
+    }
+    try {
+      final prof = await fetchPublicProfile(cleanRecipient);
+      final rUid = (prof?['authUid'] as String? ?? '').trim();
+      if (rUid.isEmpty || rUid == myUid) return;
+      final pairId = pairIdFor(cleanCaller, cleanRecipient);
+      await FirebaseFirestore.instance.collection('calls').doc(callId).set({
+        'callId': callId,
+        'pairId': pairId,
+        'callerUid': myUid,
+        'callerUserId': cleanCaller,
+        'callerName': callerName.trim().isEmpty ? cleanCaller : callerName.trim(),
+        'recipientUid': rUid,
+        'recipientUserId': cleanRecipient,
+        'recipientName': recipientName.trim().isEmpty ? cleanRecipient : recipientName.trim(),
+        'participantUids': [myUid, rUid],
+        'participantUserIds': [cleanCaller, cleanRecipient],
+        'mediaType': mediaType,
+        'outcome': 'calling',
+        'initiatedAt': Timestamp.fromDate(initiatedAt),
+        'clientInitiatedAt': initiatedAt.toIso8601String(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Initial call save failed: $error');
+      }
+    }
+  }
+
+  Future<void> saveCanonicalCallRecord({
+    required String callId,
+    required String callerUserId,
+    required String callerName,
+    required String recipientUserId,
+    required String recipientName,
+    required String mediaType,
+    required String outcome,
+    required String initiatorUserId,
+    required int connectedDurationSec,
+    required DateTime initiatedAt,
+    DateTime? ringingAckAt,
+    DateTime? answeredAt,
+    required DateTime endedAt,
+    String? callerUid,
+    String? recipientUid,
+  }) async {
+    if (!ready || callId.trim().isEmpty) return;
+    final cleanCaller = callerUserId.trim().toLowerCase().replaceAll('@', '');
+    final cleanRecipient = recipientUserId.trim().toLowerCase().replaceAll('@', '');
+    if (cleanCaller.isEmpty || cleanRecipient.isEmpty) return;
+
+    try {
+      String cUid = (callerUid ?? '').trim();
+      String rUid = (recipientUid ?? '').trim();
+      if (cUid.isEmpty) {
+        final prof = await fetchPublicProfile(cleanCaller);
+        cUid = (prof?['authUid'] as String? ?? '').trim();
+      }
+      if (rUid.isEmpty) {
+        final prof = await fetchPublicProfile(cleanRecipient);
+        rUid = (prof?['authUid'] as String? ?? '').trim();
+      }
+      final myUid = currentAuthUid;
+      if (myUid == null || myUid.isEmpty || cUid.isEmpty || rUid.isEmpty) return;
+      final participantUids = <String>{cUid, rUid}.toList();
+      if (participantUids.length != 2) return;
+
+      final pairId = pairIdFor(cleanCaller, cleanRecipient);
+      final cleanInitiator = initiatorUserId.trim().toLowerCase();
+      final endedByUid = cleanInitiator == cleanCaller
+          ? cUid
+          : (cleanInitiator == cleanRecipient ? rUid : myUid);
+
+      final callRef = FirebaseFirestore.instance.collection('calls').doc(callId);
+      final canCreateCallDoc = myUid == cUid;
+      final existingCallSnap = canCreateCallDoc ? null : await callRef.get();
+      if (canCreateCallDoc || (existingCallSnap?.exists ?? false)) {
+        final payload = <String, dynamic>{
+          'outcome': outcome,
+          if (ringingAckAt != null) 'ringingAt': Timestamp.fromDate(ringingAckAt),
+          if (answeredAt != null) 'connectedAt': Timestamp.fromDate(answeredAt),
+          'endedAt': Timestamp.fromDate(endedAt),
+          'durationSeconds': connectedDurationSec.clamp(0, 86400),
+          'endedByUid': endedByUid,
+          'endReason': outcome,
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        if (existingCallSnap?.exists == true) {
+          await callRef.update(payload);
+        } else {
+          await callRef.set({
+            'callId': callId,
+            'pairId': pairId,
+            'callerUid': cUid,
+            'callerUserId': cleanCaller,
+            'callerName': callerName.trim().isEmpty ? cleanCaller : callerName.trim(),
+            'recipientUid': rUid,
+            'recipientUserId': cleanRecipient,
+            'recipientName': recipientName.trim().isEmpty ? cleanRecipient : recipientName.trim(),
+            'participantUids': participantUids,
+            'participantUserIds': [cleanCaller, cleanRecipient],
+            'mediaType': mediaType,
+            'initiatedAt': Timestamp.fromDate(initiatedAt),
+            'clientInitiatedAt': initiatedAt.toIso8601String(),
+            ...payload,
+          }, SetOptions(merge: true));
+        }
+      }
+
+      final summaryBody = _callTimelineSummary(mediaType, outcome, connectedDurationSec);
+      final callMetaPayload = {
+        'callId': callId,
+        'callerUid': cUid,
+        'callerUserId': cleanCaller,
+        'recipientUid': rUid,
+        'recipientUserId': cleanRecipient,
+        'mediaType': mediaType,
+        'outcome': outcome,
+        'ended': true,
+        'durationSeconds': connectedDurationSec.clamp(0, 86400),
+      };
+      final msgRef = _conversationDoc(pairId).collection('messages').doc(callId);
+      final existingMsg = await msgRef.get();
+      if (existingMsg.exists) {
+        await msgRef.update({
+          'body': summaryBody,
+          'callMeta': callMetaPayload,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        final senderHandle = myUid == cUid ? cleanCaller : cleanRecipient;
+        await msgRef.set({
+          'senderUserId': senderHandle,
+          'senderAuthUid': myUid,
+          'kind': 'call',
+          'body': summaryBody,
+          'callMeta': callMetaPayload,
+          'deletedForEveryone': false,
+          'reactions': <String, dynamic>{},
+          'deletedFor': <String, dynamic>{},
+          'starredBy': <String, dynamic>{},
+          'clientCreatedAt': initiatedAt.toIso8601String(),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Canonical call save failed: $error');
+      }
+    }
+  }
+
+  static String _callTimelineSummary(String mediaType, String outcome, int sec) {
+    final kind = mediaType == 'audio' ? 'Audio call' : 'Video call';
+    if (outcome == 'completed' && sec > 0) {
+      final m = (sec ~/ 60).toString().padLeft(2, '0');
+      final s = (sec % 60).toString().padLeft(2, '0');
+      return '$kind • $m:$s';
+    }
+    return switch (outcome) {
+      'missed' => 'Missed ${kind.toLowerCase()}',
+      'declined' => '$kind declined',
+      'cancelled' => '$kind cancelled',
+      'unavailable' => '$kind unavailable',
+      'busy' => '$kind busy',
+      'failed' => '$kind connection failed',
+      _ => '$kind ended',
+    };
+  }
+
   Stream<List<Map<String, dynamic>>> watchSharedMessages({
     required String userA,
     required String userB,
@@ -1177,6 +1375,9 @@ class CloudDatabase extends ChangeNotifier {
     required String kind,
     required String body,
     required DateTime createdAt,
+    String? clientMessageId,
+    Map<String, dynamic>? replyTo,
+    bool forwarded = false,
   }) async {
     final senderHandle = senderUserId.trim().toLowerCase();
     final recipientHandle = recipientUserId.trim().toLowerCase().replaceAll('@', '');
@@ -1200,20 +1401,149 @@ class CloudDatabase extends ChangeNotifier {
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
-      final msgRef = await _conversationDoc(pairId).collection('messages').add({
+      final payload = <String, dynamic>{
         'senderUserId': senderHandle,
         'senderAuthUid': senderUid,
         'kind': kind,
         'body': body,
+        'forwarded': forwarded,
+        'deletedForEveryone': false,
+        'reactions': <String, dynamic>{},
+        'deletedFor': <String, dynamic>{},
+        'starredBy': <String, dynamic>{},
+        'replyTo': ?replyTo,
         'clientCreatedAt': createdAt.toIso8601String(),
         'createdAt': FieldValue.serverTimestamp(),
-      });
+      };
+      final collection = _conversationDoc(pairId).collection('messages');
+      if (clientMessageId != null && clientMessageId.trim().isNotEmpty) {
+        final cleanId = clientMessageId.trim();
+        await collection.doc(cleanId).set(payload);
+        return cleanId;
+      }
+      final msgRef = await collection.add(payload);
       return msgRef.id;
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[CloudDatabase] Shared message send failed: $error');
       }
       return null;
+    }
+  }
+
+  Future<bool> editSharedMessage({
+    required String userA,
+    required String userB,
+    required String messageId,
+    required String newBody,
+  }) async {
+    if (!ready || messageId.trim().isEmpty) return false;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      await _conversationDoc(pairId)
+          .collection('messages')
+          .doc(messageId.trim())
+          .update({
+            'body': newBody,
+            'editedAt': FieldValue.serverTimestamp(),
+          });
+      return true;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Edit message failed: $error');
+      }
+      return false;
+    }
+  }
+
+  Future<bool> deleteSharedMessageForEveryone({
+    required String userA,
+    required String userB,
+    required String messageId,
+  }) async {
+    if (!ready || messageId.trim().isEmpty) return false;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      await _conversationDoc(pairId)
+          .collection('messages')
+          .doc(messageId.trim())
+          .update({
+            'deletedForEveryone': true,
+            'body': 'This message was deleted',
+            'deletedAt': FieldValue.serverTimestamp(),
+          });
+      return true;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Delete for everyone failed: $error');
+      }
+      return false;
+    }
+  }
+
+  Future<void> deleteSharedMessageForMe({
+    required String userA,
+    required String userB,
+    required String messageId,
+  }) async {
+    final uid = currentAuthUid;
+    if (!ready || uid == null || uid.isEmpty || messageId.trim().isEmpty) return;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      await _conversationDoc(pairId)
+          .collection('messages')
+          .doc(messageId.trim())
+          .update({'deletedFor.$uid': true});
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Delete for me failed: $error');
+      }
+    }
+  }
+
+  Future<void> toggleSharedMessageReaction({
+    required String userA,
+    required String userB,
+    required String messageId,
+    required String? emoji,
+  }) async {
+    final uid = currentAuthUid;
+    if (!ready || uid == null || uid.isEmpty || messageId.trim().isEmpty) return;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      await _conversationDoc(pairId)
+          .collection('messages')
+          .doc(messageId.trim())
+          .update({
+            'reactions.$uid': emoji ?? FieldValue.delete(),
+          });
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Reaction update failed: $error');
+      }
+    }
+  }
+
+  Future<void> toggleSharedMessageStar({
+    required String userA,
+    required String userB,
+    required String messageId,
+    required bool starred,
+  }) async {
+    final uid = currentAuthUid;
+    if (!ready || uid == null || uid.isEmpty || messageId.trim().isEmpty) return;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      await _conversationDoc(pairId)
+          .collection('messages')
+          .doc(messageId.trim())
+          .update({
+            'starredBy.$uid': starred ? true : FieldValue.delete(),
+          });
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Star update failed: $error');
+      }
     }
   }
 

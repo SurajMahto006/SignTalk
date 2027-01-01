@@ -30,6 +30,7 @@ const inboxOwners = new Map();
 const roomAccess = new Map();
 const activeCalls = new Map();
 const userActiveCall = new Map();
+const recentlyEndedCalls = new Map();
 const pendingChats = new Map();
 const MAX_PENDING_INBOXES = 500;
 const AUTH_TIMEOUT_MS = 5000;
@@ -523,7 +524,54 @@ wss.on('connection', (ws, req) => {
         fromUserId: ws.inboxUserId,
         roomId,
         reason: 'cancelled',
+        endedAt: new Date().toISOString(),
       });
+      return;
+    }
+
+    if (msg.type === 'call_end') {
+      const roomId = typeof msg.roomId === 'string'
+        ? msg.roomId.slice(0, 64)
+        : (ws.room || '');
+      if (!roomId) return;
+      if (roomAccess.has(roomId)) {
+        const access = room.canJoinRoom(roomAccess, roomId, ws);
+        if (access.error) return;
+      }
+  const allowedReasons = new Set(['HANGUP', 'CANCELLED', 'CONNECT_FAILED', 'NETWORK_LOST', 'NO_ANSWER']);
+      const rawReason = typeof msg.reason === 'string' ? msg.reason.toUpperCase() : 'HANGUP';
+      const reason = allowedReasons.has(rawReason) ? rawReason : 'HANGUP';
+      if (recentlyEndedCalls.has(roomId)) return;
+      const initiator = ws.inboxUserId || ws.participantId || ws.authUid || '';
+      const ended = room.endActiveCallForRoom(activeCalls, userActiveCall, roomId, reason, initiator);
+      if (ended && ended.endedNotified) return;
+      if (ended) ended.endedNotified = true;
+      recentlyEndedCalls.set(roomId, Date.now());
+      if (recentlyEndedCalls.size > 500) {
+        const oldestKey = recentlyEndedCalls.keys().next().value;
+        recentlyEndedCalls.delete(oldestKey);
+      }
+      roomAccess.delete(roomId);
+      const payload = {
+        type: 'call_ended',
+        callId: roomId,
+        roomId,
+        reason: ended?.terminalReason || reason,
+        initiator: ended?.initiatorUserId || initiator,
+        endedAt: new Date(ended?.endedAt || Date.now()).toISOString(),
+      };
+      for (const peer of room.peersInRoom(rooms, roomId, ws)) {
+        peer.captions?.stop();
+        if (peer.readyState === WebSocket.OPEN) {
+          peer.send(JSON.stringify(payload));
+        }
+      }
+      if (ended) {
+        sendToUser(ended.callerUserId, payload, ws);
+        sendToUser(ended.calleeUserId, payload, ws);
+      } else if (msg.toUserId) {
+        sendToUser(msg.toUserId, payload, ws);
+      }
       return;
     }
 
@@ -596,6 +644,7 @@ wss.on('connection', (ws, req) => {
         roomId,
         fromUserId: ws.inboxUserId,
         reason: accepted ? 'accepted' : 'declined',
+        answeredAt: new Date().toISOString(),
       });
       // Dismiss any other open tabs/devices belonging to the recipient without false missed-call alert.
       sendToUser(

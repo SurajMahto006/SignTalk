@@ -34,4 +34,55 @@ void main() {
     expect(second.entriesFor('demo'), isEmpty);
     expect(second.entriesFor('suraj006'), hasLength(1));
   });
+
+  test('mergeCloudCalls deduplicates by callId and updates outcome & duration cleanly', () async {
+    final service = ActivityLogService();
+    await service.load();
+
+    final initiated = DateTime(2027, 1, 1, 10, 0).toIso8601String();
+    await service.mergeCloudCalls(
+      ownerId: 'suraj006',
+      docs: [
+        {
+          'callId': 'call-abc123456789',
+          'callerUserId': 'suraj006',
+          'callerName': 'Suraj',
+          'recipientUserId': 'asha01',
+          'recipientName': 'Asha',
+          'mediaType': 'video',
+          'outcome': 'ringing',
+          'durationSeconds': 0,
+          'clientInitiatedAt': initiated,
+        },
+      ],
+    );
+    expect(service.entriesFor('suraj006'), hasLength(1));
+    expect(service.entriesFor('suraj006').single.statusKey, 'ringing');
+
+    // Terminal update keeps 1 canonical record with duration formatting.
+    await service.mergeCloudCalls(
+      ownerId: 'suraj006',
+      docs: [
+        {
+          'callId': 'call-abc123456789',
+          'callerUserId': 'suraj006',
+          'callerName': 'Suraj',
+          'recipientUserId': 'asha01',
+          'recipientName': 'Asha',
+          'mediaType': 'video',
+          'outcome': 'completed',
+          'durationSeconds': 65,
+          'clientInitiatedAt': initiated,
+        },
+      ],
+    );
+    expect(service.entriesFor('suraj006'), hasLength(1));
+    final entry = service.entriesFor('suraj006').single;
+    expect(entry.statusKey, 'completed');
+    expect(entry.durationSec, 65);
+    expect(entry.title, contains('01:05'));
+    expect(entry.outgoing, isTrue);
+    expect(entry.contactName, 'Asha');
+    expect(service.entriesFor('demo'), isEmpty);
+  });
 }

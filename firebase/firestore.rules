@@ -1,6 +1,106 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: handles/{handle}
+// Document ID: ^[a-z0-9_.]{3,32}$
+// Fields:
+//   - uid: string (required, immutable, == request.auth.uid)
+//   - email: string (required, size <= 254; may be '' for phone auth)
+//
+// Collection: public_profiles/{username}
+// Document ID: ^[a-z0-9_.]{3,32}$
+// Fields:
+//   - username: string (required, immutable, == {username})
+//   - name: string (required, size <= 100)
+//   - role: string (required, size <= 60)
+//   - photoUrl: string (required, size <= 1000)
+//   - authUid: string (required, immutable, == request.auth.uid)
+//   - online: bool (required)
+//   - lastSeen: timestamp (optional)
+//   - heartbeatAt: timestamp (optional)
+//
+// Collection: contact_requests/{pairId}
+// Document ID: "<userA>__<userB>"
+// Fields:
+//   - pairId: string (optional, size <= 80, immutable)
+//   - fromUserId: string (required, size <= 32, immutable)
+//   - fromAuthUid: string (required, == request.auth.uid on create, immutable)
+//   - fromName, fromRole, fromPhotoUrl: string (optional, bounded)
+//   - toUserId: string (required, size <= 32, != fromUserId, immutable)
+//   - toAuthUid: string (required, != fromAuthUid, matches public_profiles/{toUserId}.authUid, immutable)
+//   - toName, toRole, toPhotoUrl: string (optional, bounded)
+//   - status: string (required, 'pending' on create, transitions to 'accepted' | 'declined' by recipient)
+//   - createdAt: timestamp (optional, immutable)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: conversations/{pairId}
+// Document ID: "<userA>__<userB>" (gated by accepted contact_requests/{pairId})
+// Fields:
+//   - pairId: string (optional, size <= 80)
+//   - participants: list<string> (optional, size <= 2)
+//   - participantUids: list<string> (required, size 1..2, includes request.auth.uid)
+//   - lastMessage: string (optional, size <= 2000)
+//   - lastSender: string (optional, size <= 64)
+//   - updatedAt: timestamp (optional)
+//
+// Subcollection: conversations/{pairId}/messages/{messageId}
+// Document ID: auto-ID, client message ID, or canonical callId ("call-...")
+// Fields:
+//   - senderAuthUid: string (required, == request.auth.uid on create, immutable)
+//   - senderUserId: string (required, size 1..64, immutable)
+//   - kind: string (required, 'typed' | 'recognizedSign' | 'spoken' | 'call', immutable)
+//   - body: string (required, size 1..2000)
+//   - replyTo: map|null (optional, validated keys & sizes)
+//   - forwarded: bool (optional)
+//   - callMeta: map|null (optional, validated keys & sizes)
+//   - reactions: map<uid, string> (optional, empty on create, size <= 2, per-uid self-update only)
+//   - deletedFor: map<uid, bool> (optional, empty on create, size <= 2, per-uid self-update only)
+//   - starredBy: map<uid, bool> (optional, empty on create, size <= 2, per-uid self-update only)
+//   - deletedForEveryone: bool (optional, false on create, sender-only one-way true)
+//   - deletedAt: timestamp|null (optional, null on create)
+//   - clientCreatedAt: string (optional, size 1..64, immutable)
+//   - createdAt: timestamp (optional, immutable)
+//   - editedAt: timestamp|null (optional, null on create)
+//   - updatedAt: timestamp|null (optional)
+//
+// Collection: calls/{callId}
+// Document ID: ^call-[a-zA-Z0-9_-]{8,64}$
+// Fields:
+//   - callId: string (optional/recommended == {callId}, immutable)
+//   - pairId: string (optional, size <= 80, immutable)
+//   - callerUid: string (required, == request.auth.uid on create, immutable)
+//   - callerUserId: string (optional, size <= 64, immutable)
+//   - callerName: string (optional, size <= 100, immutable)
+//   - callerPhotoUrl: string (optional, size <= 1000, immutable)
+//   - recipientUid: string (required, != callerUid, immutable)
+//   - recipientUserId: string (optional, size <= 64, immutable)
+//   - recipientName: string (optional, size <= 100, immutable)
+//   - recipientPhotoUrl: string (optional, size <= 1000, immutable)
+//   - participantUids: list<string> (required, size == 2, contains callerUid & recipientUid, immutable)
+//   - participantUserIds: list<string> (optional, size <= 2, immutable)
+//   - mediaType: string (required, 'audio' | 'video', immutable)
+//   - outcome: string (required, valid call lifecycle/terminal state with monotonic transitions)
+//   - initiatedAt: timestamp (optional, immutable)
+//   - clientInitiatedAt: string (optional, size <= 64, immutable)
+//   - ringingAt, connectedAt, endedAt, updatedAt: timestamp|null (optional)
+//   - durationSeconds: int (optional, 0..86400)
+//   - endedByUid: string|null (optional, must be in participantUids)
+//   - endReason: string|null (optional, size <= 120)
+//
+// Collection: users/{userId} and subcollections contacts/{contactId}/messages/{messageId}
+// Document ID: ^[a-z0-9_.]{3,32}$
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
     function signedIn() {
       return request.auth != null;
     }
@@ -25,6 +125,365 @@ service cloud.firestore {
         );
     }
 
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || data[field] is timestamp;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidHandle(data) {
+      return data.keys().hasOnly(['uid', 'email'])
+        && data.keys().hasAll(['uid', 'email'])
+        && data.uid is string
+        && data.uid.size() > 0
+        && data.uid.size() <= 128
+        && data.email is string
+        && data.email.size() <= 254;
+    }
+
+    function isValidPublicProfile(data, username) {
+      return data.keys().hasOnly([
+          'username', 'name', 'role', 'photoUrl',
+          'authUid', 'online', 'lastSeen', 'heartbeatAt'
+        ])
+        && data.keys().hasAll(['username', 'name', 'role', 'photoUrl', 'authUid', 'online'])
+        && data.username == username
+        && data.authUid == request.auth.uid
+        && data.name is string && data.name.size() <= 100
+        && data.role is string && data.role.size() <= 60
+        && data.photoUrl is string && data.photoUrl.size() <= 1000
+        && data.online is bool
+        && isOptionalTimestamp(data, 'lastSeen')
+        && isOptionalTimestamp(data, 'heartbeatAt');
+    }
+
+    function isValidContactRequest(data) {
+      return data.keys().hasOnly([
+          'pairId', 'fromUserId', 'fromAuthUid', 'fromName', 'fromRole', 'fromPhotoUrl',
+          'toUserId', 'toAuthUid', 'toName', 'toRole', 'toPhotoUrl',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['fromUserId', 'fromAuthUid', 'toUserId', 'toAuthUid', 'status'])
+        && isOptionalBoundedString(data, 'pairId', 80)
+        && data.fromUserId is string && data.fromUserId.size() > 0 && data.fromUserId.size() <= 32
+        && data.toUserId is string && data.toUserId.size() > 0 && data.toUserId.size() <= 32
+        && data.fromUserId != data.toUserId
+        && data.fromAuthUid is string && data.fromAuthUid.size() > 0 && data.fromAuthUid.size() <= 128
+        && data.toAuthUid is string && data.toAuthUid.size() > 0 && data.toAuthUid.size() <= 128
+        && data.toAuthUid != data.fromAuthUid
+        && isOptionalBoundedString(data, 'fromName', 100)
+        && isOptionalBoundedString(data, 'fromRole', 60)
+        && isOptionalBoundedString(data, 'fromPhotoUrl', 1000)
+        && isOptionalBoundedString(data, 'toName', 100)
+        && isOptionalBoundedString(data, 'toRole', 60)
+        && isOptionalBoundedString(data, 'toPhotoUrl', 1000)
+        && data.status in ['pending', 'accepted', 'declined']
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidConversation(data) {
+      return data.participantUids is list
+        && data.participantUids.size() >= 1
+        && data.participantUids.size() <= 2
+        && request.auth.uid in data.participantUids
+        && (!('participants' in data) || (data.participants is list && data.participants.size() <= 2))
+        && isOptionalBoundedString(data, 'pairId', 80)
+        && isOptionalBoundedString(data, 'lastMessage', 2000)
+        && isOptionalBoundedString(data, 'lastSender', 64)
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidReplyToMap(m) {
+      return m is map
+        && m.keys().hasOnly([
+          'id', 'messageId', 'cloudId', 'senderUserId', 'senderAuthUid',
+          'senderName', 'kind', 'body', 'preview', 'clientCreatedAt'
+        ])
+        && isOptionalBoundedString(m, 'id', 128)
+        && isOptionalBoundedString(m, 'messageId', 128)
+        && isOptionalBoundedString(m, 'cloudId', 128)
+        && isOptionalBoundedString(m, 'senderUserId', 64)
+        && isOptionalBoundedString(m, 'senderAuthUid', 128)
+        && isOptionalBoundedString(m, 'senderName', 100)
+        && (!('kind' in m) || (m.kind is string && m.kind in ['typed', 'recognizedSign', 'spoken', 'call']))
+        && isOptionalBoundedString(m, 'body', 500)
+        && isOptionalBoundedString(m, 'preview', 500)
+        && isOptionalBoundedString(m, 'clientCreatedAt', 64);
+    }
+
+    function isValidCallMetaMap(m) {
+      return m is map
+        && m.keys().hasOnly([
+          'callId', 'roomId', 'callerUid', 'callerUserId',
+          'recipientUid', 'recipientUserId', 'mediaType', 'outcome',
+          'status', 'ended', 'audioOnly', 'direction',
+          'durationSeconds', 'startedAt', 'endedAt'
+        ])
+        && isOptionalBoundedString(m, 'callId', 128)
+        && isOptionalBoundedString(m, 'roomId', 128)
+        && isOptionalBoundedString(m, 'callerUid', 128)
+        && isOptionalBoundedString(m, 'callerUserId', 64)
+        && isOptionalBoundedString(m, 'recipientUid', 128)
+        && isOptionalBoundedString(m, 'recipientUserId', 64)
+        && (!('mediaType' in m) || (m.mediaType is string && m.mediaType in ['audio', 'video']))
+        && (!('outcome' in m) || (m.outcome is string && m.outcome in [
+          'calling', 'ringing', 'connected', 'completed',
+          'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ]))
+        && isOptionalBoundedString(m, 'status', 32)
+        && (!('ended' in m) || m.ended is bool)
+        && (!('audioOnly' in m) || m.audioOnly is bool)
+        && (!('direction' in m) || (m.direction is string && m.direction in ['incoming', 'outgoing']))
+        && (!('durationSeconds' in m) || (m.durationSeconds is int && m.durationSeconds >= 0 && m.durationSeconds <= 86400))
+        && (!('startedAt' in m) || m.startedAt == null || m.startedAt is timestamp || (m.startedAt is string && m.startedAt.size() <= 64))
+        && (!('endedAt' in m) || m.endedAt == null || m.endedAt is timestamp || (m.endedAt is string && m.endedAt.size() <= 64));
+    }
+
+    function isValidConversationMessage(data) {
+      return data.keys().hasOnly([
+          'senderAuthUid', 'senderUserId', 'kind', 'body',
+          'replyTo', 'forwarded', 'callMeta',
+          'reactions', 'deletedFor', 'starredBy',
+          'deletedForEveryone', 'deletedAt',
+          'clientCreatedAt', 'createdAt', 'editedAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['senderAuthUid', 'senderUserId', 'kind', 'body'])
+        && data.senderAuthUid is string
+        && data.senderAuthUid.size() > 0
+        && data.senderAuthUid.size() <= 128
+        && data.senderUserId is string
+        && data.senderUserId.size() > 0
+        && data.senderUserId.size() <= 64
+        && data.kind in ['typed', 'recognizedSign', 'spoken', 'call']
+        && data.body is string
+        && data.body.size() > 0
+        && data.body.size() <= 2000
+        && (!('replyTo' in data) || data.replyTo == null || isValidReplyToMap(data.replyTo))
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('callMeta' in data) || data.callMeta == null || isValidCallMetaMap(data.callMeta))
+        && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2))
+        && (!('deletedFor' in data) || (data.deletedFor is map && data.deletedFor.size() <= 2))
+        && (!('starredBy' in data) || (data.starredBy is map && data.starredBy.size() <= 2))
+        && (!('deletedForEveryone' in data) || data.deletedForEveryone is bool)
+        && isOptionalTimestamp(data, 'deletedAt')
+        && (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() > 0 && data.clientCreatedAt.size() <= 64))
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalTimestamp(data, 'editedAt')
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidPerUserMapUpdate(fieldName, isReaction) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return !(fieldName in affected)
+        || (
+          fieldName in request.resource.data
+          && request.resource.data[fieldName] is map
+          && request.resource.data[fieldName].size() <= 2
+          && (
+            (
+              (fieldName in resource.data && resource.data[fieldName] is map)
+              && request.resource.data[fieldName].diff(resource.data[fieldName]).affectedKeys().hasOnly([request.auth.uid])
+            )
+            || (
+              !(fieldName in resource.data && resource.data[fieldName] is map)
+              && request.resource.data[fieldName].keys().hasOnly([request.auth.uid])
+            )
+          )
+          && (
+            !(request.auth.uid in request.resource.data[fieldName])
+            || (
+              isReaction
+              && request.resource.data[fieldName][request.auth.uid] is string
+              && request.resource.data[fieldName][request.auth.uid].size() > 0
+              && request.resource.data[fieldName][request.auth.uid].size() <= 16
+            )
+            || (
+              !isReaction
+              && request.resource.data[fieldName][request.auth.uid] is bool
+            )
+          )
+        );
+    }
+
+    function isCallCardEnded(data) {
+      return ('callMeta' in data && data.callMeta is map) && (
+        ('ended' in data.callMeta && data.callMeta.ended == true)
+        || ('outcome' in data.callMeta && data.callMeta.outcome in [
+          'completed', 'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ])
+        || ('status' in data.callMeta && data.callMeta.status in [
+          'ended', 'completed', 'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ])
+      );
+    }
+
+    function isValidMessageEdit() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.senderAuthUid == request.auth.uid
+        && resource.data.kind != 'call'
+        && !('deletedForEveryone' in resource.data && resource.data.deletedForEveryone == true)
+        && affected.hasOnly(['body', 'editedAt'])
+        && 'editedAt' in request.resource.data
+        && request.resource.data.editedAt is timestamp;
+    }
+
+    function isValidMessageDeleteForEveryone() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.senderAuthUid == request.auth.uid
+        && !('deletedForEveryone' in resource.data && resource.data.deletedForEveryone == true)
+        && request.resource.data.deletedForEveryone == true
+        && affected.hasOnly(['deletedForEveryone', 'deletedAt', 'body'])
+        && (!('body' in affected) || request.resource.data.body == 'This message was deleted')
+        && (!('deletedAt' in affected) || request.resource.data.deletedAt is timestamp);
+    }
+
+    function isValidMessagePerUserUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return affected.size() > 0
+        && affected.hasOnly(['reactions', 'deletedFor', 'starredBy'])
+        && isValidPerUserMapUpdate('reactions', true)
+        && isValidPerUserMapUpdate('deletedFor', false)
+        && isValidPerUserMapUpdate('starredBy', false);
+    }
+
+    function isValidCanonicalCallCardUpdate() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.kind == 'call'
+        && request.resource.data.kind == 'call'
+        && !('deletedForEveryone' in resource.data && resource.data.deletedForEveryone == true)
+        && areImmutableFieldsUnchanged([
+          'senderAuthUid', 'senderUserId', 'kind',
+          'createdAt', 'clientCreatedAt', 'deletedForEveryone', 'deletedAt'
+        ])
+        && affected.hasOnly(['body', 'callMeta', 'updatedAt'])
+        && (
+          !isCallCardEnded(resource.data)
+          || (
+            request.resource.data.body == resource.data.body
+            && (
+              (!('callMeta' in resource.data) && !('callMeta' in request.resource.data))
+              || ('callMeta' in resource.data && 'callMeta' in request.resource.data && request.resource.data.callMeta == resource.data.callMeta)
+            )
+          )
+        );
+    }
+
+    function isValidCall(data, callId) {
+      return data.keys().hasOnly([
+          'callId', 'pairId',
+          'callerUid', 'callerUserId', 'callerName', 'callerPhotoUrl',
+          'recipientUid', 'recipientUserId', 'recipientName', 'recipientPhotoUrl',
+          'participantUids', 'participantUserIds',
+          'mediaType', 'outcome',
+          'initiatedAt', 'clientInitiatedAt',
+          'ringingAt', 'connectedAt', 'endedAt', 'updatedAt',
+          'durationSeconds', 'endedByUid', 'endReason'
+        ])
+        && data.keys().hasAll(['callerUid', 'recipientUid', 'participantUids', 'mediaType', 'outcome'])
+        && (!('callId' in data) || data.callId == callId)
+        && isOptionalBoundedString(data, 'pairId', 80)
+        && data.callerUid is string && data.callerUid.size() > 0 && data.callerUid.size() <= 128
+        && isOptionalBoundedString(data, 'callerUserId', 64)
+        && isOptionalBoundedString(data, 'callerName', 100)
+        && isOptionalBoundedString(data, 'callerPhotoUrl', 1000)
+        && data.recipientUid is string && data.recipientUid.size() > 0 && data.recipientUid.size() <= 128
+        && data.recipientUid != data.callerUid
+        && isOptionalBoundedString(data, 'recipientUserId', 64)
+        && isOptionalBoundedString(data, 'recipientName', 100)
+        && isOptionalBoundedString(data, 'recipientPhotoUrl', 1000)
+        && data.participantUids is list
+        && data.participantUids.size() == 2
+        && data.callerUid in data.participantUids
+        && data.recipientUid in data.participantUids
+        && (!('participantUserIds' in data) || (data.participantUserIds is list && data.participantUserIds.size() <= 2))
+        && data.mediaType in ['audio', 'video']
+        && data.outcome in [
+          'calling', 'ringing', 'connected', 'completed',
+          'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ]
+        && isOptionalTimestamp(data, 'initiatedAt')
+        && isOptionalBoundedString(data, 'clientInitiatedAt', 64)
+        && isOptionalTimestamp(data, 'ringingAt')
+        && isOptionalTimestamp(data, 'connectedAt')
+        && isOptionalTimestamp(data, 'endedAt')
+        && isOptionalTimestamp(data, 'updatedAt')
+        && (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400))
+        && (!('endedByUid' in data) || data.endedByUid == null || (data.endedByUid is string && data.endedByUid in data.participantUids))
+        && (!('endReason' in data) || data.endReason == null || (data.endReason is string && data.endReason.size() <= 120));
+    }
+
+    function isValidCallOutcomeTransition() {
+      let prev = resource.data.outcome;
+      let next = request.resource.data.outcome;
+      return (prev == 'calling' && next in [
+          'calling', 'ringing', 'connected', 'completed',
+          'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ])
+        || (prev == 'ringing' && next in [
+          'ringing', 'connected', 'completed',
+          'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'
+        ])
+        || (prev == 'connected' && next in ['connected', 'completed', 'failed'])
+        || (prev in ['completed', 'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'] && next == prev);
+    }
+
+    function isValidUserDoc(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'name', 'email', 'phone', 'role',
+          'authUid', 'createdAt', 'updatedAt'
+        ])
+        && isOptionalBoundedString(data, 'userId', 32)
+        && (!('userId' in data) || data.userId == userId)
+        && isOptionalBoundedString(data, 'name', 100)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'phone', 32)
+        && isOptionalBoundedString(data, 'role', 60)
+        && isOptionalBoundedString(data, 'authUid', 128)
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64))
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidUserContactDoc(data) {
+      return data.keys().hasOnly(['name', 'updatedAt'])
+        && data.keys().hasAll(['name'])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 200
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidUserContactMessageDoc(data) {
+      return data.keys().hasOnly(['kind', 'body', 'fromMe', 'createdAt'])
+        && data.keys().hasAll(['kind', 'body'])
+        && data.kind is string
+        && data.kind.size() > 0
+        && data.kind.size() <= 32
+        && data.body is string
+        && data.body.size() > 0
+        && data.body.size() <= 2000
+        && (!('fromMe' in data) || data.fromMe is bool)
+        && (!('createdAt' in data) || data.createdAt is timestamp || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    // ===============================================================
+    // Collections
+    // ===============================================================
+
     match /handles/{handle} {
       allow get: if signedIn() && (
         resource == null || resource.data.uid == request.auth.uid
@@ -32,15 +491,13 @@ service cloud.firestore {
       allow list: if false;
       allow create: if signedIn()
         && handle.matches('^[a-z0-9_.]{3,32}$')
-        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && isValidHandle(request.resource.data)
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.email is string
         && !exists(/databases/$(database)/documents/handles/$(handle));
       allow update: if signedIn()
         && resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid', 'email'])
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.email is string;
+        && isValidHandle(request.resource.data)
+        && request.resource.data.uid == resource.data.uid;
       allow delete: if false;
     }
 
@@ -48,18 +505,15 @@ service cloud.firestore {
     match /public_profiles/{username} {
       allow get: if signedIn();
       allow list: if signedIn() && request.query.limit <= 25;
-      allow create, update: if signedIn()
+      allow create: if signedIn()
         && username.matches('^[a-z0-9_.]{3,32}$')
-        && request.resource.data.keys().hasOnly([
-          'username', 'name', 'role', 'photoUrl',
-          'authUid', 'online', 'lastSeen', 'heartbeatAt'
-        ])
-        && request.resource.data.username == username
-        && request.resource.data.authUid == request.auth.uid
-        && request.resource.data.name is string
-        && request.resource.data.role is string
-        && request.resource.data.photoUrl is string
-        && request.resource.data.online is bool;
+        && isValidPublicProfile(request.resource.data, username);
+      allow update: if signedIn()
+        && username.matches('^[a-z0-9_.]{3,32}$')
+        && resource.data.authUid == request.auth.uid
+        && isValidPublicProfile(request.resource.data, username)
+        && request.resource.data.authUid == resource.data.authUid
+        && request.resource.data.username == resource.data.username;
       allow delete: if signedIn() && resource.data.authUid == request.auth.uid;
     }
 
@@ -75,23 +529,19 @@ service cloud.firestore {
         || resource.data.toAuthUid == request.auth.uid
       );
       allow create: if signedIn()
+        && isValidContactRequest(request.resource.data)
         && request.resource.data.fromAuthUid == request.auth.uid
-        && request.resource.data.toAuthUid is string
-        && request.resource.data.toAuthUid != request.auth.uid
-        && request.resource.data.fromUserId is string
-        && request.resource.data.toUserId is string
-        && request.resource.data.fromUserId != request.resource.data.toUserId
         && request.resource.data.status == 'pending'
         && exists(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUserId))
         && get(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUserId)).data.authUid == request.resource.data.toAuthUid;
       allow update: if signedIn()
         && resource.data.toAuthUid == request.auth.uid
         && resource.data.status == 'pending'
+        && isValidContactRequest(request.resource.data)
         && request.resource.data.status in ['accepted', 'declined']
-        && request.resource.data.fromAuthUid == resource.data.fromAuthUid
-        && request.resource.data.toAuthUid == resource.data.toAuthUid
-        && request.resource.data.fromUserId == resource.data.fromUserId
-        && request.resource.data.toUserId == resource.data.toUserId;
+        && areImmutableFieldsUnchanged([
+          'pairId', 'fromAuthUid', 'toAuthUid', 'fromUserId', 'toUserId', 'createdAt'
+        ]);
       allow delete: if signedIn() && (
         resource.data.fromAuthUid == request.auth.uid
         || resource.data.toAuthUid == request.auth.uid
@@ -105,23 +555,65 @@ service cloud.firestore {
       );
       allow list: if signedIn() && request.auth.uid in resource.data.participantUids;
       allow create, update: if isAcceptedConnection(pairId)
-        && request.resource.data.participantUids is list
-        && request.auth.uid in request.resource.data.participantUids;
+        && isValidConversation(request.resource.data);
       allow delete: if isAcceptedConnection(pairId);
 
       match /messages/{messageId} {
         allow read: if isAcceptedConnection(pairId);
         allow create: if isAcceptedConnection(pairId)
+          && isValidConversationMessage(request.resource.data)
           && request.resource.data.senderAuthUid == request.auth.uid
-          && request.resource.data.senderUserId is string
-          && request.resource.data.kind in ['typed', 'recognizedSign', 'spoken']
-          && request.resource.data.body is string
-          && request.resource.data.body.size() > 0
-          && request.resource.data.body.size() <= 2000;
+          && (!('reactions' in request.resource.data) || request.resource.data.reactions.size() == 0)
+          && (!('deletedFor' in request.resource.data) || request.resource.data.deletedFor.size() == 0)
+          && (!('starredBy' in request.resource.data) || request.resource.data.starredBy.size() == 0)
+          && (!('deletedForEveryone' in request.resource.data) || request.resource.data.deletedForEveryone == false)
+          && (!('deletedAt' in request.resource.data) || request.resource.data.deletedAt == null)
+          && (!('editedAt' in request.resource.data) || request.resource.data.editedAt == null);
+        allow update: if isAcceptedConnection(pairId)
+          && isValidConversationMessage(request.resource.data)
+          && (
+            isValidMessageEdit()
+            || isValidMessageDeleteForEveryone()
+            || isValidMessagePerUserUpdate()
+            || isValidCanonicalCallCardUpdate()
+          );
         allow delete: if isAcceptedConnection(pairId);
       }
     }
 
+    // Canonical shared call history across accounts & devices.
+    match /calls/{callId} {
+      allow get: if signedIn() && (
+        resource == null || request.auth.uid in resource.data.participantUids
+      );
+      allow list: if signedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if signedIn()
+        && callId.matches('^call-[a-zA-Z0-9_-]{8,64}$')
+        && isValidCall(request.resource.data, callId)
+        && request.resource.data.callerUid == request.auth.uid;
+      allow update: if signedIn()
+        && request.auth.uid in resource.data.participantUids
+        && isValidCall(request.resource.data, callId)
+        && areImmutableFieldsUnchanged([
+          'callId', 'pairId',
+          'callerUid', 'callerUserId', 'callerName', 'callerPhotoUrl',
+          'recipientUid', 'recipientUserId', 'recipientName', 'recipientPhotoUrl',
+          'participantUids', 'participantUserIds',
+          'mediaType', 'initiatedAt', 'clientInitiatedAt'
+        ])
+        && isValidCallOutcomeTransition()
+        && (
+          !(resource.data.outcome in ['completed', 'declined', 'missed', 'cancelled', 'unavailable', 'busy', 'failed'])
+          || (
+            (!('endedAt' in resource.data) || resource.data.endedAt == null || ('endedAt' in request.resource.data && request.resource.data.endedAt == resource.data.endedAt))
+            && (!('durationSeconds' in resource.data) || resource.data.durationSeconds == null || ('durationSeconds' in request.resource.data && request.resource.data.durationSeconds == resource.data.durationSeconds))
+            && (!('endedByUid' in resource.data) || resource.data.endedByUid == null || ('endedByUid' in request.resource.data && request.resource.data.endedByUid == resource.data.endedByUid))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Private user profiles (contains PII such as email and phone).
     match /users/{userId} {
       allow get: if signedIn() && (
         request.auth.token.email == userId + '@signtalk.app'
@@ -135,6 +627,7 @@ service cloud.firestore {
       );
       allow create: if signedIn()
         && userId.matches('^[a-z0-9_.]{3,32}$')
+        && isValidUserDoc(request.resource.data, userId)
         && request.resource.data.authUid == request.auth.uid
         && (
           request.resource.data.email == request.auth.token.email
@@ -145,15 +638,22 @@ service cloud.firestore {
           || get(/databases/$(database)/documents/handles/$(userId)).data.uid == request.auth.uid
         );
       allow update: if ownsUser(userId)
+        && isValidUserDoc(request.resource.data, userId)
         && request.resource.data.authUid == resource.data.authUid
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['authUid', 'createdAt']);
+        && areImmutableFieldsUnchanged(['authUid', 'createdAt']);
       allow delete: if ownsUser(userId);
 
       match /contacts/{contactId} {
-        allow read, write: if ownsUser(userId);
+        allow read: if ownsUser(userId);
+        allow create, update: if ownsUser(userId)
+          && isValidUserContactDoc(request.resource.data);
+        allow delete: if ownsUser(userId);
 
         match /messages/{messageId} {
-          allow read, write: if ownsUser(userId);
+          allow read: if ownsUser(userId);
+          allow create, update: if ownsUser(userId)
+            && isValidUserContactMessageDoc(request.resource.data);
+          allow delete: if ownsUser(userId);
         }
       }
     }

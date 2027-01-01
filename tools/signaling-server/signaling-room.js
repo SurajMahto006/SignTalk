@@ -370,8 +370,13 @@ function createCallInvite(activeCalls, userActiveCall, { roomId, callerUserId, c
     state: 'INVITING',
     version: 1,
     createdAt: now,
+    ringingAckAt: null,
+    answeredAt: null,
+    endedAt: null,
     acceptedSocketId: null,
     terminalReason: null,
+    initiatorUserId: null,
+    endedNotified: false,
   };
   activeCalls.set(cleanRoom, call);
   userActiveCall.set(caller, cleanRoom);
@@ -390,6 +395,7 @@ function acknowledgeRinging(activeCalls, roomId, actorUserId) {
   }
   if (call.state === 'INVITING') {
     call.state = 'RINGING';
+    call.ringingAckAt = Date.now();
     call.version += 1;
   }
   return { ok: true, call };
@@ -418,11 +424,14 @@ function respondToCall(activeCalls, userActiveCall, { roomId, actorUserId, accep
   call.version += 1;
   if (accepted) {
     call.state = 'ACCEPTED';
+    call.answeredAt = Date.now();
     call.acceptedSocketId = responderSocketId || null;
     return { ok: true, call };
   }
   call.state = 'ENDED';
+  call.endedAt = Date.now();
   call.terminalReason = 'DECLINED';
+  call.initiatorUserId = actor;
   clearCallLocks(activeCalls, userActiveCall, call);
   return { ok: true, call };
 }
@@ -442,13 +451,18 @@ function cancelActiveCall(activeCalls, userActiveCall, { roomId, actorUserId, re
   return { ok: true, call };
 }
 
-function endActiveCallForRoom(activeCalls, userActiveCall, roomId, reason = 'HANGUP') {
+function endActiveCallForRoom(activeCalls, userActiveCall, roomId, reason = 'HANGUP', initiatorUserId = null) {
   const call = activeCalls.get(roomId);
   if (!call) return null;
-  if (call.state !== 'ENDED') {
+  const alreadyEnded = call.state === 'ENDED';
+  if (!alreadyEnded) {
     call.state = 'ENDED';
+    call.endedAt = Date.now();
     call.version += 1;
     call.terminalReason = reason;
+    if (initiatorUserId) {
+      call.initiatorUserId = normalizeUserId(initiatorUserId) || initiatorUserId;
+    }
   }
   clearCallLocks(activeCalls, userActiveCall, call);
   return call;

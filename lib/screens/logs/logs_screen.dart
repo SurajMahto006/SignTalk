@@ -5,10 +5,32 @@ import '../../services/auth/auth_service.dart';
 import '../../services/logs/activity_log_service.dart';
 import '../../theme/sign_talk_colors.dart';
 
-class LogsScreen extends StatelessWidget {
-  const LogsScreen({super.key, required this.onOpenConversation});
+enum _LogFilter { all, incoming, outgoing, missed, declined, completed }
+
+class LogsScreen extends StatefulWidget {
+  const LogsScreen({
+    super.key,
+    required this.onOpenConversation,
+    this.onCallBack,
+  });
 
   final ValueChanged<String> onOpenConversation;
+  final void Function(String contactName, {bool audioOnly})? onCallBack;
+
+  @override
+  State<LogsScreen> createState() => _LogsScreenState();
+}
+
+class _LogsScreenState extends State<LogsScreen> {
+  final _searchController = TextEditingController();
+  _LogFilter _filter = _LogFilter.all;
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -16,38 +38,45 @@ class LogsScreen extends StatelessWidget {
     final ownerId =
         SignTalkScope.authOf(context).currentUser?.userId ??
         AuthService.demoUserId;
+
     return ListenableBuilder(
       listenable: logs,
       builder: (context, _) {
         final ownerEntries = logs.entriesFor(ownerId);
-        final contacts = _groupContacts(ownerEntries);
+        final filtered = _applyFilters(ownerEntries);
+        final callEntries = ownerEntries
+            .where((e) => e.type == ActivityLogType.call)
+            .toList();
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Logs',
+                        const Text(
+                          'Calls & Activity',
                           style: TextStyle(
-                            fontSize: 24,
+                            fontSize: 22,
                             height: 1.1,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: -0.5,
+                            letterSpacing: -0.4,
                             color: SignTalkColors.primaryText,
                           ),
                         ),
-                        SizedBox(height: 4),
+                        const SizedBox(height: 4),
                         Text(
-                          'Your conversations and calls in one place.',
-                          style: TextStyle(
-                            fontSize: 14,
+                          ownerEntries.isEmpty
+                              ? 'Your conversations and calls in one place.'
+                              : '${callEntries.length} ${callEntries.length == 1 ? 'call' : 'calls'} • ${ownerEntries.length} total',
+                          style: const TextStyle(
+                            fontSize: 13.5,
                             color: SignTalkColors.secondaryText,
                           ),
                         ),
@@ -61,33 +90,121 @@ class LogsScreen extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 32),
+            if (ownerEntries.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                  decoration: InputDecoration(
+                    hintText: 'Search contacts or calls',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: _query.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.close, size: 18),
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: Colors.white,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: SignTalkColors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(color: SignTalkColors.border),
+                    ),
+                  ),
+                ),
+              ),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Row(
+                  children: [
+                    for (final item in [
+                      (_LogFilter.all, 'All', ownerEntries.length),
+                      (
+                        _LogFilter.incoming,
+                        'Incoming',
+                        callEntries.where((e) => !e.outgoing).length,
+                      ),
+                      (
+                        _LogFilter.outgoing,
+                        'Outgoing',
+                        callEntries.where((e) => e.outgoing).length,
+                      ),
+                      (
+                        _LogFilter.missed,
+                        'Missed',
+                        callEntries.where((e) => e.statusKey == 'missed').length,
+                      ),
+                      (
+                        _LogFilter.declined,
+                        'Declined',
+                        callEntries.where((e) => e.statusKey == 'declined').length,
+                      ),
+                      (
+                        _LogFilter.completed,
+                        'Completed',
+                        callEntries
+                            .where((e) => e.statusKey == 'completed')
+                            .length,
+                      ),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text('${item.$2} (${item.$3})'),
+                          selected: _filter == item.$1,
+                          onSelected: (_) => setState(() => _filter = item.$1),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             Expanded(
-              child: contacts.isEmpty
+              child: ownerEntries.isEmpty
                   ? const _EmptyLogs()
-                  : ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      children: [
-                        const Text(
-                          'Recent activity',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: SignTalkColors.primaryText,
-                          ),
+                  : filtered.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'No matching calls or activity found.',
+                          style: TextStyle(color: SignTalkColors.secondaryText),
                         ),
-                        const SizedBox(height: 14),
-                        ...contacts.map(
-                          (contact) => Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: _ContactCard(
-                              contactName: contact.name,
-                              entries: contact.entries,
-                              onTap: () => onOpenConversation(contact.name),
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final entry = filtered[index];
+                        return _ActivityEntryCard(
+                          entry: entry,
+                          onOpenChat: () =>
+                              widget.onOpenConversation(entry.contactName),
+                          onCallBack: widget.onCallBack == null
+                              ? null
+                              : () => widget.onCallBack!(
+                                  entry.contactName,
+                                  audioOnly: entry.audioOnly,
+                                ),
+                        );
+                      },
                     ),
             ),
           ],
@@ -96,18 +213,24 @@ class LogsScreen extends StatelessWidget {
     );
   }
 
-  List<_ContactActivity> _groupContacts(List<ActivityLogEntry> entries) {
-    final grouped = <String, List<ActivityLogEntry>>{};
-    for (final entry in entries) {
-      grouped.putIfAbsent(entry.contactName, () => []).add(entry);
-    }
-    final contacts = grouped.entries
-        .map((entry) => _ContactActivity(entry.key, entry.value))
-        .toList();
-    contacts.sort(
-      (a, b) => b.entries.first.createdAt.compareTo(a.entries.first.createdAt),
-    );
-    return contacts;
+  List<ActivityLogEntry> _applyFilters(List<ActivityLogEntry> items) {
+    return items.where((e) {
+      if (_query.isNotEmpty &&
+          !e.contactName.toLowerCase().contains(_query) &&
+          !e.title.toLowerCase().contains(_query)) {
+        return false;
+      }
+      if (_filter == _LogFilter.all) return true;
+      if (e.type != ActivityLogType.call) return false;
+      return switch (_filter) {
+        _LogFilter.incoming => !e.outgoing,
+        _LogFilter.outgoing => e.outgoing,
+        _LogFilter.missed => e.statusKey == 'missed',
+        _LogFilter.declined => e.statusKey == 'declined',
+        _LogFilter.completed => e.statusKey == 'completed',
+        _LogFilter.all => true,
+      };
+    }).toList();
   }
 
   Future<void> _confirmClear(
@@ -154,11 +277,137 @@ class LogsScreen extends StatelessWidget {
   }
 }
 
-class _ContactActivity {
-  _ContactActivity(this.name, this.entries);
+class _ActivityEntryCard extends StatelessWidget {
+  const _ActivityEntryCard({
+    required this.entry,
+    required this.onOpenChat,
+    required this.onCallBack,
+  });
 
-  final String name;
-  final List<ActivityLogEntry> entries;
+  final ActivityLogEntry entry;
+  final VoidCallback onOpenChat;
+  final VoidCallback? onCallBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final isCall = entry.type == ActivityLogType.call;
+    final isMissedOrFailed =
+        isCall &&
+        (entry.statusKey == 'missed' ||
+            entry.statusKey == 'declined' ||
+            entry.statusKey == 'failed' ||
+            entry.statusKey == 'unavailable');
+    final accent = isMissedOrFailed
+        ? SignTalkColors.callRed
+        : (isCall ? const Color(0xFF087BEA) : SignTalkColors.speechPurple);
+
+    final IconData leadingIcon;
+    if (!isCall) {
+      leadingIcon = Icons.chat_bubble_outline_rounded;
+    } else if (entry.statusKey == 'missed') {
+      leadingIcon = entry.outgoing
+          ? Icons.call_made_rounded
+          : Icons.call_missed_rounded;
+    } else {
+      leadingIcon = entry.outgoing
+          ? Icons.call_made_rounded
+          : Icons.call_received_rounded;
+    }
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onOpenChat,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: SignTalkColors.border),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(leadingIcon, color: accent, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.contactName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: SignTalkColors.primaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      entry.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: isMissedOrFailed
+                            ? SignTalkColors.callRed
+                            : SignTalkColors.secondaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatWhen(entry.createdAt),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: SignTalkColors.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (onCallBack != null)
+                IconButton(
+                  tooltip: entry.audioOnly ? 'Audio call back' : 'Video call back',
+                  onPressed: onCallBack,
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  icon: Icon(
+                    entry.audioOnly
+                        ? Icons.call_outlined
+                        : Icons.videocam_outlined,
+                    color: const Color(0xFF087BEA),
+                    size: 22,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatWhen(DateTime dt) {
+    final now = DateTime.now();
+    final local = dt.toLocal();
+    final h = local.hour.toString().padLeft(2, '0');
+    final m = local.minute.toString().padLeft(2, '0');
+    final sameDay =
+        now.year == local.year &&
+        now.month == local.month &&
+        now.day == local.day;
+    if (sameDay) return 'Today, $h:$m';
+    return '${local.day}/${local.month}/${local.year} $h:$m';
+  }
 }
 
 class _DeleteButton extends StatelessWidget {
@@ -171,244 +420,18 @@ class _DeleteButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: enabled
-          ? SignTalkColors.card
-          : SignTalkColors.card.withValues(alpha: 0.6),
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: enabled ? onPressed : null,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 48,
-          height: 48,
-          child: Tooltip(
-            message: enabled
-                ? 'Delete activity history'
-                : 'No activity to delete',
-            child: Icon(
-              Icons.delete_outline_rounded,
-              color: enabled
-                  ? SignTalkColors.secondaryText
-                  : SignTalkColors.secondaryText.withValues(alpha: 0.45),
-              size: 25,
-            ),
-          ),
-        ),
+          ? Colors.white
+          : SignTalkColors.border.withValues(alpha: 0.45),
+      shape: const CircleBorder(
+        side: BorderSide(color: SignTalkColors.border),
       ),
-    );
-  }
-}
-
-class _ContactCard extends StatelessWidget {
-  const _ContactCard({
-    required this.contactName,
-    required this.entries,
-    required this.onTap,
-  });
-
-  final String contactName;
-  final List<ActivityLogEntry> entries;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final latest = entries.first;
-    final callCount = entries
-        .where((entry) => entry.type == ActivityLogType.call)
-        .length;
-    final chatCount = entries
-        .where((entry) => entry.type == ActivityLogType.chat)
-        .length;
-    return Material(
-      color: SignTalkColors.card,
-      borderRadius: BorderRadius.circular(20),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
-        child: Ink(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: SignTalkColors.border),
-            boxShadow: const [SignTalkColors.cardShadow],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 18, 14, 16),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _ContactAvatar(name: contactName),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              contactName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                                color: SignTalkColors.primaryText,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            _timeLabel(latest.createdAt),
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: SignTalkColors.secondaryText,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          _CountBadge(
-                            icon: Icons.chat_bubble_rounded,
-                            count: chatCount,
-                            label: 'chats',
-                          ),
-                          _CountBadge(
-                            icon: Icons.call_rounded,
-                            count: callCount,
-                            label: 'calls',
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.people_alt_outlined,
-                            size: 19,
-                            color: SignTalkColors.secondaryText,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _roomLabel(entries),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: SignTalkColors.secondaryText,
-                              ),
-                            ),
-                          ),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            size: 24,
-                            color: SignTalkColors.secondaryText,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _roomLabel(List<ActivityLogEntry> entries) {
-    for (final entry in entries) {
-      if (entry.type == ActivityLogType.call &&
-          entry.preview.toLowerCase().startsWith('room:')) {
-        return entry.preview;
-      }
-    }
-    return 'Conversation activity';
-  }
-
-  String _timeLabel(DateTime date) {
-    final hour = date.hour > 12
-        ? date.hour - 12
-        : (date.hour == 0 ? 12 : date.hour);
-    final minute = date.minute.toString().padLeft(2, '0');
-    return '$hour:$minute ${date.hour >= 12 ? 'PM' : 'AM'}';
-  }
-}
-
-class _ContactAvatar extends StatelessWidget {
-  const _ContactAvatar({required this.name});
-
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    final initials = name
-        .trim()
-        .split(RegExp(r'\s+'))
-        .where((part) => part.isNotEmpty)
-        .take(2)
-        .map((part) => part[0].toUpperCase())
-        .join();
-    return Container(
-      width: 68,
-      height: 68,
-      decoration: const BoxDecoration(
-        color: SignTalkColors.primaryBlue,
-        shape: BoxShape.circle,
-        boxShadow: [SignTalkColors.cardShadow],
-      ),
-      alignment: Alignment.center,
-      child: Text(
-        initials.isEmpty ? '?' : initials,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 20,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    );
-  }
-}
-
-class _CountBadge extends StatelessWidget {
-  const _CountBadge({
-    required this.icon,
-    required this.count,
-    required this.label,
-  });
-
-  final IconData icon;
-  final int count;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: SignTalkColors.tintBlue,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: SignTalkColors.primaryBlue),
-            const SizedBox(width: 6),
-            Text(
-              '$count $label',
-              style: const TextStyle(
-                fontSize: 12,
-                color: SignTalkColors.secondaryText,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+      child: IconButton(
+        tooltip: 'Delete activity history',
+        onPressed: enabled ? onPressed : null,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        icon: Icon(
+          Icons.delete_outline,
+          color: enabled ? SignTalkColors.callRed : SignTalkColors.chevron,
         ),
       ),
     );
@@ -421,34 +444,40 @@ class _EmptyLogs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(28, 12, 28, 28),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(
-              width: 300,
-              height: 260,
-              child: CustomPaint(painter: _LogsEmptyPainter()),
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: SignTalkColors.blueTint,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Icon(
+                Icons.history_rounded,
+                size: 28,
+                color: SignTalkColors.primaryBlue,
+              ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             const Text(
               'Your activity will appear here',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w800,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
                 color: SignTalkColors.primaryText,
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             const Text(
-              'All your chats, calls and room activity will be shown\n'
-              'here for easy access.',
+              'Calls and chats you start will show up in this timeline.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 14,
-                height: 1.45,
                 color: SignTalkColors.secondaryText,
               ),
             ),
@@ -457,118 +486,4 @@ class _EmptyLogs extends StatelessWidget {
       ),
     );
   }
-}
-
-class _LogsEmptyPainter extends CustomPainter {
-  const _LogsEmptyPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final blue = Paint()..color = SignTalkColors.primaryBlue;
-    final paleBlue = Paint()..color = const Color(0xFFEAF3FF);
-    final line = Paint()
-      ..color = const Color(0xFFB8C8E4)
-      ..strokeWidth = 8
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawCircle(const Offset(107, 106), 52, paleBlue);
-    canvas.drawCircle(
-      const Offset(196, 114),
-      56,
-      Paint()..color = const Color(0xFFF0F6FF),
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(68, 54, 148, 152),
-        const Radius.circular(20),
-      ),
-      Paint()..color = Colors.white,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(68, 54, 148, 152),
-        const Radius.circular(20),
-      ),
-      Paint()
-        ..color = const Color(0xFFDCE9FC)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
-    );
-    _drawRow(
-      canvas,
-      const Offset(89, 86),
-      Icons.chat_bubble_rounded,
-      blue,
-      line,
-    );
-    _drawRow(canvas, const Offset(89, 125), Icons.call_rounded, blue, line);
-    _drawRow(
-      canvas,
-      const Offset(89, 164),
-      Icons.people_alt_rounded,
-      blue,
-      line,
-    );
-
-    canvas.drawCircle(const Offset(206, 166), 40, paleBlue);
-    canvas.drawCircle(
-      const Offset(206, 166),
-      39,
-      Paint()
-        ..color = blue.color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 11,
-    );
-    canvas.drawLine(
-      const Offset(235, 195),
-      const Offset(267, 226),
-      blue
-        ..strokeWidth = 15
-        ..strokeCap = StrokeCap.round,
-    );
-    canvas.drawCircle(
-      const Offset(23, 106),
-      7,
-      Paint()..color = const Color(0xFF7CB7FF),
-    );
-  }
-
-  void _drawRow(
-    Canvas canvas,
-    Offset offset,
-    IconData icon,
-    Paint blue,
-    Paint line,
-  ) {
-    canvas.drawCircle(offset, 14, Paint()..color = const Color(0xFFEAF3FF));
-    final painter = TextPainter(
-      text: TextSpan(
-        text: String.fromCharCode(icon.codePoint),
-        style: TextStyle(
-          fontFamily: icon.fontFamily,
-          package: icon.fontPackage,
-          fontSize: 15,
-          color: blue.color,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    painter.paint(
-      canvas,
-      offset - Offset(painter.width / 2, painter.height / 2),
-    );
-    canvas.drawLine(
-      offset + const Offset(27, -4),
-      offset + const Offset(80, -4),
-      line,
-    );
-    canvas.drawLine(
-      offset + const Offset(27, 7),
-      offset + const Offset(65, 7),
-      line,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
