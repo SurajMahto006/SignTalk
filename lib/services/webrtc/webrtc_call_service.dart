@@ -1719,8 +1719,6 @@ class WebRtcCallService extends ChangeNotifier {
     }
     _signalingGeneration++;
     _signalingJoined = false;
-    _signalingGeneration++;
-    _signalingJoined = false;
     _lastReceivedIslSeq = -1;
     _lastReceivedIslKey = null;
     _lastReceivedIslAt = null;
