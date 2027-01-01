@@ -212,6 +212,10 @@ test('signaling rejects unauthenticated/query-token requests, enforces persisten
   assert.ok(relayed);
   assert.equal(relayed.from, 'p-alice');
 
+  // Close prior active invite cleanly before step 8's cancel lifecycle check
+  alice.send(JSON.stringify({ type: 'call_cancel', toUserId: 'bobsec', roomId: 'call-secret-room-1' }));
+  await new Promise((r) => setTimeout(r, 30));
+
   // 8. Presence subscription, multi-tab survival, offline broadcast, and call_cancel
   alice.send(JSON.stringify({ type: 'presence_subscribe', userIds: ['bobsec'] }));
   await new Promise((r) => setTimeout(r, 40));

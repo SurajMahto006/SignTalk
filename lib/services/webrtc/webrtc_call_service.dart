@@ -74,11 +74,15 @@ class WebRtcCallService extends ChangeNotifier {
   String? mediaAccessDetail;
   bool micEnabled = true;
   bool cameraEnabled = true;
+  bool remoteCameraEnabled = true;
+  bool remoteMicMuted = false;
   int peersInRoom = 0;
   bool hasRemoteAudio = false;
   bool hasRemoteVideo = false;
   bool hasLocalAudio = false;
   bool hasLocalVideo = false;
+  RTCRtpSender? _videoSender;
+  final List<MediaStream> _extraLocalStreams = <MediaStream>[];
   String lastIceConnectionState = 'new';
   String lastPeerConnectionState = 'new';
   int remoteTracksReceived = 0;
@@ -121,6 +125,12 @@ class WebRtcCallService extends ChangeNotifier {
   String? captionError;
 
   Future<void> startSharing() async {
+    if (!WebRtcCallConfig.allowUnpaidGeminiDemoCaptions) {
+      captionError =
+          'Unpaid Gemini captions are disabled for private calls. Use Browser speech or typed captions.';
+      notifyListeners();
+      return;
+    }
     final stream = _localStream;
     if (!canCaption ||
         sharing ||
@@ -554,8 +564,10 @@ class WebRtcCallService extends ChangeNotifier {
     _peerConnection = await createPeerConnection(rtcConfiguration);
     _wirePeerConnection(_peerConnection!);
     var trackCount = 0;
+    _videoSender = null;
     for (final track in _localStream!.getTracks()) {
-      await _peerConnection!.addTrack(track, _localStream!);
+      final sender = await _peerConnection!.addTrack(track, _localStream!);
+      if (track.kind == 'video') _videoSender = sender;
       trackCount++;
     }
     _logMedia('addTrack count=$trackCount');
@@ -1106,6 +1118,16 @@ class WebRtcCallService extends ChangeNotifier {
           _handleCaptionStatus(msg);
         case 'speech_caption':
           _handleSpeechCaption(msg);
+        case 'media_state':
+          if (msg['from']?.toString() != _participantId) {
+            if (msg['cameraOn'] is bool) {
+              remoteCameraEnabled = msg['cameraOn'] == true;
+            }
+            if (msg['micOn'] is bool) {
+              remoteMicMuted = msg['micOn'] != true;
+            }
+            notifyListeners();
+          }
       }
     } catch (e) {
       _failSignaling('Bad signaling message: $e');
@@ -1232,25 +1254,122 @@ class WebRtcCallService extends ChangeNotifier {
     for (final track in _localStream!.getAudioTracks()) {
       track.enabled = enabled;
     }
+    if (_signalingJoined && _participantId != null) {
+      _send({
+        'type': 'media_state',
+        'from': _participantId,
+        'cameraOn': cameraEnabled,
+        'micOn': enabled,
+      });
+    }
     notifyListeners();
   }
 
   Future<void> setCameraEnabled(bool enabled) async {
-    cameraEnabled = enabled;
     if (_localStream == null) {
+      cameraEnabled = enabled;
       statusMessage = 'Camera not active — join the call or tap “Check camera & mic” first.';
       notifyListeners();
       return;
     }
-    if (!hasLocalVideo) {
-      statusMessage = 'No camera track on this device.';
+    if (!enabled) {
+      cameraEnabled = false;
+      hasLocalVideo = false;
+      if (_videoSender != null) {
+        try {
+          await _videoSender!.replaceTrack(null);
+        } catch (e) {
+          _logMedia('video replaceTrack(null) note: $e');
+        }
+      }
+      final tracks = List<MediaStreamTrack>.from(_localStream!.getVideoTracks());
+      for (final track in tracks) {
+        try {
+          await _localStream!.removeTrack(track);
+        } catch (_) {}
+        try {
+          track.enabled = false;
+          await track.stop();
+        } catch (_) {}
+      }
+      if (_renderersReady) {
+        localRenderer.srcObject = null;
+      }
+      if (_signalingJoined && _participantId != null) {
+        _send({
+          'type': 'media_state',
+          'from': _participantId,
+          'cameraOn': false,
+          'micOn': micEnabled,
+        });
+      }
       notifyListeners();
       return;
     }
-    for (final track in _localStream!.getVideoTracks()) {
-      track.enabled = enabled;
+
+    // Re-acquire fresh camera track on explicit Camera On action.
+    if (hasLocalVideo && _localStream!.getVideoTracks().isNotEmpty) {
+      cameraEnabled = true;
+      for (final t in _localStream!.getVideoTracks()) {
+        t.enabled = true;
+      }
+      if (_renderersReady) {
+        localRenderer.srcObject = _localStream;
+      }
+      if (_signalingJoined && _participantId != null) {
+        _send({
+          'type': 'media_state',
+          'from': _participantId,
+          'cameraOn': true,
+          'micOn': micEnabled,
+        });
+      }
+      notifyListeners();
+      return;
     }
-    notifyListeners();
+
+    try {
+      final camStream = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': {
+          'facingMode': 'user',
+          'width': {'ideal': 640},
+          'height': {'ideal': 480},
+        },
+      });
+      _extraLocalStreams.add(camStream);
+      final videoTracks = camStream.getVideoTracks();
+      if (videoTracks.isEmpty) {
+        throw StateError('No camera track returned.');
+      }
+      final newTrack = videoTracks.first;
+      newTrack.enabled = true;
+      await _localStream!.addTrack(newTrack);
+      if (_videoSender != null) {
+        await _videoSender!.replaceTrack(newTrack);
+      } else if (_peerConnection != null) {
+        _videoSender = await _peerConnection!.addTrack(newTrack, _localStream!);
+      }
+      hasLocalVideo = true;
+      cameraEnabled = true;
+      if (_renderersReady) {
+        localRenderer.srcObject = _localStream;
+      }
+      if (_signalingJoined && _participantId != null) {
+        _send({
+          'type': 'media_state',
+          'from': _participantId,
+          'cameraOn': true,
+          'micOn': micEnabled,
+        });
+      }
+      notifyListeners();
+    } catch (e) {
+      cameraEnabled = false;
+      hasLocalVideo = false;
+      _setMediaAccessError(e);
+      notifyListeners();
+    }
   }
 
   void _failSignaling(String message) {
@@ -1314,10 +1433,16 @@ class WebRtcCallService extends ChangeNotifier {
     _iceBuffer.reset();
     final local = _localStream;
     final remote = _remoteStream;
+    final extras = List<MediaStream>.from(_extraLocalStreams);
+    _extraLocalStreams.clear();
+    _videoSender = null;
     _localStream = null;
     _remoteStream = null;
     _stopTracksNow(local);
     _stopTracksNow(remote);
+    for (final s in extras) {
+      _stopTracksNow(s);
+    }
     if (_renderersReady) {
       localRenderer.srcObject = null;
       remoteRenderer.srcObject = null;
@@ -1330,10 +1455,15 @@ class WebRtcCallService extends ChangeNotifier {
     _peerConnection = null;
     await local?.dispose();
     await remote?.dispose();
+    for (final s in extras) {
+      await s.dispose();
+    }
     hasLocalAudio = false;
     hasLocalVideo = false;
     micEnabled = true;
     cameraEnabled = true;
+    remoteCameraEnabled = true;
+    remoteMicMuted = false;
     hasRemoteAudio = false;
     hasRemoteVideo = false;
     remoteTracksReceived = 0;

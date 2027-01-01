@@ -91,19 +91,24 @@ class CallPresence {
   bool _forceTokenRefresh = false;
   int _generation = 0;
   List<String> _watchedUserIds = const [];
-  Completer<bool>? _inviteWait;
+  Completer<({bool delivered, String reason, String? existingRoomId})>? _inviteWait;
   Completer<({bool delivered, bool queued})>? _chatWait;
+  final List<String> _recentIncomingRoomIds = <String>[];
 
   final _incoming = StreamController<IncomingCall>.broadcast();
-  final _responses = StreamController<({String roomId, bool accepted})>.broadcast();
+  final _ringing = StreamController<({String roomId, String fromUserId})>.broadcast();
+  final _responses =
+      StreamController<({String roomId, bool accepted, String reason})>.broadcast();
   final _cancellations =
-      StreamController<({String roomId, String fromUserId})>.broadcast();
+      StreamController<({String roomId, String fromUserId, String reason})>.broadcast();
   final _chats = StreamController<LiveChatMessage>.broadcast();
   final _presence = StreamController<PresenceEvent>.broadcast();
 
   Stream<IncomingCall> get incoming => _incoming.stream;
-  Stream<({String roomId, bool accepted})> get responses => _responses.stream;
-  Stream<({String roomId, String fromUserId})> get cancellations =>
+  Stream<({String roomId, String fromUserId})> get ringing => _ringing.stream;
+  Stream<({String roomId, bool accepted, String reason})> get responses =>
+      _responses.stream;
+  Stream<({String roomId, String fromUserId, String reason})> get cancellations =>
       _cancellations.stream;
   Stream<LiveChatMessage> get chats => _chats.stream;
   Stream<PresenceEvent> get presenceUpdates => _presence.stream;
@@ -127,7 +132,7 @@ class CallPresence {
     _pingTimer?.cancel();
     _pingTimer = null;
     if (_inviteWait != null && !_inviteWait!.isCompleted) {
-      _inviteWait!.complete(false);
+      _inviteWait!.complete((delivered: false, reason: 'stopped', existingRoomId: null));
     }
     _inviteWait = null;
     if (_chatWait != null && !_chatWait!.isCompleted) {
@@ -153,15 +158,17 @@ class CallPresence {
     _send({'type': 'presence_subscribe', 'userIds': cleaned});
   }
 
-  Future<bool> invite({
+  Future<({bool delivered, String reason, String? existingRoomId})> inviteWithReason({
     required String toUserId,
     required String fromName,
     required String roomId,
     String fromPhotoUrl = '',
     bool audioOnly = false,
   }) async {
-    if (_channel == null || _userId == null) return false;
-    final wait = Completer<bool>();
+    const failed = (delivered: false, reason: 'offline', existingRoomId: null);
+    if (_channel == null || _userId == null) return failed;
+    final wait =
+        Completer<({bool delivered, String reason, String? existingRoomId})>();
     _inviteWait = wait;
     _send({
       'type': 'invite',
@@ -175,11 +182,42 @@ class CallPresence {
     try {
       return await wait.future.timeout(
         const Duration(seconds: 4),
-        onTimeout: () => false,
+        onTimeout: () =>
+            (delivered: false, reason: 'timeout', existingRoomId: null),
       );
     } finally {
       if (identical(_inviteWait, wait)) _inviteWait = null;
     }
+  }
+
+  Future<bool> invite({
+    required String toUserId,
+    required String fromName,
+    required String roomId,
+    String fromPhotoUrl = '',
+    bool audioOnly = false,
+  }) async {
+    final res = await inviteWithReason(
+      toUserId: toUserId,
+      fromName: fromName,
+      roomId: roomId,
+      fromPhotoUrl: fromPhotoUrl,
+      audioOnly: audioOnly,
+    );
+    return res.delivered;
+  }
+
+  void acknowledgeRinging({
+    required String toUserId,
+    required String roomId,
+  }) {
+    if (_channel == null || _userId == null) return;
+    _send({
+      'type': 'ringing_ack',
+      'toUserId': callUserKey(toUserId),
+      'fromUserId': _userId,
+      'roomId': roomId,
+    });
   }
 
   void cancelCall({
@@ -338,7 +376,13 @@ class CallPresence {
         case 'invite_result':
           final wait = _inviteWait;
           if (wait != null && !wait.isCompleted) {
-            wait.complete(msg['delivered'] == true);
+            final delivered = msg['delivered'] == true;
+            wait.complete((
+              delivered: delivered,
+              reason: msg['reason']?.toString() ??
+                  (delivered ? 'ok' : 'offline'),
+              existingRoomId: msg['existingRoomId']?.toString(),
+            ));
           }
           break;
         case 'chat_result':
@@ -366,6 +410,11 @@ class CallPresence {
           final fromUserId = msg['fromUserId']?.toString() ?? '';
           final roomId = msg['roomId']?.toString() ?? '';
           if (fromUserId.isEmpty || roomId.isEmpty) return;
+          if (_recentIncomingRoomIds.contains(roomId)) return;
+          _recentIncomingRoomIds.add(roomId);
+          if (_recentIncomingRoomIds.length > 32) {
+            _recentIncomingRoomIds.removeAt(0);
+          }
           _incoming.add(
             IncomingCall(
               fromUserId: fromUserId,
@@ -376,10 +425,23 @@ class CallPresence {
             ),
           );
           break;
+        case 'call_ringing':
+          final roomId = msg['roomId']?.toString() ?? '';
+          if (roomId.isEmpty) return;
+          _ringing.add((
+            roomId: roomId,
+            fromUserId: msg['fromUserId']?.toString() ?? '',
+          ));
+          break;
         case 'call_response':
           final roomId = msg['roomId']?.toString() ?? '';
           if (roomId.isEmpty) return;
-          _responses.add((roomId: roomId, accepted: msg['accepted'] == true));
+          _responses.add((
+            roomId: roomId,
+            accepted: msg['accepted'] == true,
+            reason: msg['reason']?.toString() ??
+                (msg['accepted'] == true ? 'accepted' : 'declined'),
+          ));
           break;
         case 'call_cancelled':
           final roomId = msg['roomId']?.toString() ?? '';
@@ -387,6 +449,7 @@ class CallPresence {
           _cancellations.add((
             roomId: roomId,
             fromUserId: msg['fromUserId']?.toString() ?? '',
+            reason: msg['reason']?.toString() ?? 'cancelled',
           ));
           break;
       }
@@ -402,6 +465,7 @@ class CallPresence {
   void dispose() {
     stop();
     unawaited(_incoming.close());
+    unawaited(_ringing.close());
     unawaited(_responses.close());
     unawaited(_cancellations.close());
     unawaited(_chats.close());

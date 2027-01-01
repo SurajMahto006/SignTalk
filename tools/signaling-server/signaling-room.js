@@ -70,6 +70,7 @@ const ALLOWED_RELAY_TYPES = new Set([
   'offer',
   'answer',
   'candidate',
+  'media_state',
   'gesture_caption',
   'isl_caption',
   'speech_caption',
@@ -272,6 +273,187 @@ function buildIceServersFromEnv(env = process.env) {
   return servers;
 }
 
+const ACTIVE_CALL_INVITE_TTL_MS = 90 * 1000;
+
+function clearCallLocks(activeCalls, userActiveCall, call) {
+  if (!call) return;
+  if (userActiveCall.get(call.callerUserId) === call.roomId) {
+    userActiveCall.delete(call.callerUserId);
+  }
+  if (userActiveCall.get(call.calleeUserId) === call.roomId) {
+    userActiveCall.delete(call.calleeUserId);
+  }
+}
+
+function getLiveActiveCall(activeCalls, userActiveCall, userId, now = Date.now()) {
+  const id = normalizeUserId(userId);
+  if (!id) return null;
+  const roomId = userActiveCall.get(id);
+  if (!roomId) return null;
+  const call = activeCalls.get(roomId);
+  if (!call || call.state === 'ENDED') {
+    userActiveCall.delete(id);
+    return null;
+  }
+  if (
+    (call.state === 'INVITING' || call.state === 'RINGING') &&
+    now - call.createdAt > ACTIVE_CALL_INVITE_TTL_MS
+  ) {
+    call.state = 'ENDED';
+    call.terminalReason = 'NO_ANSWER';
+    clearCallLocks(activeCalls, userActiveCall, call);
+    return null;
+  }
+  return call;
+}
+
+function createCallInvite(activeCalls, userActiveCall, { roomId, callerUserId, callerUid, calleeUserId }, now = Date.now()) {
+  const validated = validateRoomId(roomId);
+  if (!validated.ok) return { ok: false, reason: 'invalid_room', error: validated.message };
+  const cleanRoom = validated.room;
+  const caller = normalizeUserId(callerUserId);
+  const callee = normalizeUserId(calleeUserId);
+  if (!caller || !callee) return { ok: false, reason: 'invalid_user', error: 'Invalid user id' };
+  if (caller === callee) return { ok: false, reason: 'self', error: 'Cannot call yourself' };
+
+  const callerExisting = getLiveActiveCall(activeCalls, userActiveCall, caller, now);
+  if (callerExisting) {
+    if (
+      (callerExisting.state === 'INVITING' || callerExisting.state === 'RINGING') &&
+      callerExisting.callerUserId === callee &&
+      callerExisting.calleeUserId === caller
+    ) {
+      return {
+        ok: false,
+        reason: 'simultaneous',
+        existingRoomId: callerExisting.roomId,
+      };
+    }
+    return {
+      ok: false,
+      reason: 'caller_busy',
+      existingRoomId: callerExisting.roomId,
+    };
+  }
+
+  const calleeExisting = getLiveActiveCall(activeCalls, userActiveCall, callee, now);
+  if (calleeExisting) {
+    // Simultaneous A <-> B invite glare: keep the already-committed invitation cleanly.
+    if (
+      (calleeExisting.state === 'INVITING' || calleeExisting.state === 'RINGING') &&
+      calleeExisting.callerUserId === callee &&
+      calleeExisting.calleeUserId === caller
+    ) {
+      return {
+        ok: false,
+        reason: 'simultaneous',
+        existingRoomId: calleeExisting.roomId,
+      };
+    }
+    return { ok: false, reason: 'busy' };
+  }
+
+  if (activeCalls.size >= 1000) {
+    const oldest = activeCalls.keys().next().value;
+    if (oldest !== undefined) {
+      const oldCall = activeCalls.get(oldest);
+      clearCallLocks(activeCalls, userActiveCall, oldCall);
+      activeCalls.delete(oldest);
+    }
+  }
+
+  const call = {
+    roomId: cleanRoom,
+    callerUserId: caller,
+    callerUid: callerUid || null,
+    calleeUserId: callee,
+    state: 'INVITING',
+    version: 1,
+    createdAt: now,
+    acceptedSocketId: null,
+    terminalReason: null,
+  };
+  activeCalls.set(cleanRoom, call);
+  userActiveCall.set(caller, cleanRoom);
+  userActiveCall.set(callee, cleanRoom);
+  return { ok: true, call };
+}
+
+function acknowledgeRinging(activeCalls, roomId, actorUserId) {
+  const call = activeCalls.get(roomId);
+  const actor = normalizeUserId(actorUserId);
+  if (!call || !actor || call.calleeUserId !== actor) {
+    return { ok: false, error: 'Call not found for ringing ACK' };
+  }
+  if (call.state === 'ENDED' || call.state === 'ACCEPTED') {
+    return { ok: false, error: 'Call is already accepted or ended' };
+  }
+  if (call.state === 'INVITING') {
+    call.state = 'RINGING';
+    call.version += 1;
+  }
+  return { ok: true, call };
+}
+
+function respondToCall(activeCalls, userActiveCall, { roomId, actorUserId, accepted, responderSocketId }) {
+  const call = activeCalls.get(roomId);
+  const actor = normalizeUserId(actorUserId);
+  if (!call || !actor || call.calleeUserId !== actor) {
+    return { ok: false, error: 'Call not found' };
+  }
+  if (call.state === 'ENDED') {
+    return {
+      ok: false,
+      alreadyEnded: true,
+      terminalReason: call.terminalReason || 'ENDED',
+    };
+  }
+  if (call.state === 'ACCEPTED') {
+    return {
+      ok: false,
+      alreadyAccepted: true,
+      terminalReason: 'HANDLED_ELSEWHERE',
+    };
+  }
+  call.version += 1;
+  if (accepted) {
+    call.state = 'ACCEPTED';
+    call.acceptedSocketId = responderSocketId || null;
+    return { ok: true, call };
+  }
+  call.state = 'ENDED';
+  call.terminalReason = 'DECLINED';
+  clearCallLocks(activeCalls, userActiveCall, call);
+  return { ok: true, call };
+}
+
+function cancelActiveCall(activeCalls, userActiveCall, { roomId, actorUserId, reason = 'CANCELLED' }) {
+  const call = activeCalls.get(roomId);
+  const actor = normalizeUserId(actorUserId);
+  if (!call) return { ok: true, call: null };
+  if (actor && call.callerUserId !== actor && call.calleeUserId !== actor) {
+    return { ok: false, error: 'Not authorized to cancel this call' };
+  }
+  if (call.state === 'ENDED') return { ok: true, call };
+  call.state = 'ENDED';
+  call.version += 1;
+  call.terminalReason = reason;
+  clearCallLocks(activeCalls, userActiveCall, call);
+  return { ok: true, call };
+}
+
+function endActiveCallForRoom(activeCalls, userActiveCall, roomId, reason = 'HANGUP') {
+  const call = activeCalls.get(roomId);
+  if (!call) return null;
+  if (call.state !== 'ENDED') {
+    call.state = 'ENDED';
+    call.version += 1;
+    call.terminalReason = reason;
+  }
+  clearCallLocks(activeCalls, userActiveCall, call);
+  return call;
+}
+
 module.exports = {
   MAX_PEERS_PER_ROOM,
   validateRoomId,
@@ -290,4 +472,10 @@ module.exports = {
   recordRoomInvite,
   canJoinRoom,
   buildIceServersFromEnv,
+  createCallInvite,
+  acknowledgeRinging,
+  respondToCall,
+  cancelActiveCall,
+  endActiveCallForRoom,
+  getLiveActiveCall,
 };

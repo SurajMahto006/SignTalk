@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:signtalk/services/webrtc/call_presence.dart';
+import 'package:signtalk/services/webrtc/webrtc_call_config.dart';
 import 'package:signtalk/services/webrtc/webrtc_call_service.dart';
 
 void main() {
@@ -62,12 +63,17 @@ void main() {
     call.dispose();
   });
 
-  test('WebRtcCallService starts idle and requires ICE connection before captions', () {
+  test('WebRtcCallService starts idle, gates unpaid Gemini, and requires ICE before captions', () async {
     final call = WebRtcCallService(tokenProvider: () async => 'fake-token');
+    expect(WebRtcCallConfig.allowUnpaidGeminiDemoCaptions, isFalse);
     expect(call.connectionState, CallConnectionState.idle);
     expect(call.isIceConnected, isFalse);
     expect(call.canCaption, isFalse);
     expect(call.hasTurnServer, isFalse);
+    expect(call.remoteCameraEnabled, isTrue);
+    expect(call.remoteMicMuted, isFalse);
+    await call.startSharing();
+    expect(call.captionError, contains('disabled'));
     call.dispose();
   });
 

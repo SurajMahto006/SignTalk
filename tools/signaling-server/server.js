@@ -28,6 +28,8 @@ const userSockets = new Map();
 const lastSeenByUser = new Map();
 const inboxOwners = new Map();
 const roomAccess = new Map();
+const activeCalls = new Map();
+const userActiveCall = new Map();
 const pendingChats = new Map();
 const MAX_PENDING_INBOXES = 500;
 const AUTH_TIMEOUT_MS = 5000;
@@ -401,13 +403,34 @@ wss.on('connection', (ws, req) => {
 
     if (msg.type === 'invite') {
       if (!ws.inboxUserId) {
-        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '' }));
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '', reason: 'unregistered' }));
         return;
       }
       const peersForTarget = room.inboxPeers(userSockets, inboxes, msg.toUserId);
       const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
-      if (peersForTarget.length === 0 || !roomId) {
-        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId }));
+      if (!roomId) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '', reason: 'invalid_room' }));
+        return;
+      }
+      if (peersForTarget.length === 0) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId, reason: 'offline' }));
+        return;
+      }
+      const callCheck = room.createCallInvite(activeCalls, userActiveCall, {
+        roomId,
+        callerUserId: ws.inboxUserId,
+        callerUid: ws.authUid,
+        calleeUserId: msg.toUserId,
+      });
+      if (!callCheck.ok) {
+        ws.send(JSON.stringify({
+          type: 'invite_result',
+          delivered: false,
+          roomId,
+          reason: callCheck.reason || 'busy',
+          ...(callCheck.existingRoomId ? { existingRoomId: callCheck.existingRoomId } : {}),
+          ...(callCheck.error ? { error: callCheck.error } : {}),
+        }));
         return;
       }
       const inviteAcl = room.recordRoomInvite(
@@ -418,7 +441,8 @@ wss.on('connection', (ws, req) => {
         ws.authUid,
       );
       if (inviteAcl.error) {
-        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId, error: inviteAcl.error }));
+        room.endActiveCallForRoom(activeCalls, userActiveCall, roomId, 'POLICY_REJECTED');
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId, reason: 'policy', error: inviteAcl.error }));
         return;
       }
       const fromName = String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 60);
@@ -432,7 +456,30 @@ wss.on('connection', (ws, req) => {
         audioOnly,
         roomId: inviteAcl.room,
       });
-      ws.send(JSON.stringify({ type: 'invite_result', delivered: deliveredCount > 0, roomId: inviteAcl.room }));
+      if (deliveredCount === 0) {
+        room.endActiveCallForRoom(activeCalls, userActiveCall, inviteAcl.room, 'UNREACHABLE');
+        roomAccess.delete(inviteAcl.room);
+      }
+      ws.send(JSON.stringify({
+        type: 'invite_result',
+        delivered: deliveredCount > 0,
+        roomId: inviteAcl.room,
+        reason: deliveredCount > 0 ? 'ok' : 'offline',
+      }));
+      return;
+    }
+
+    if (msg.type === 'ringing_ack') {
+      if (!ws.inboxUserId) return;
+      const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
+      if (!roomId) return;
+      const ack = room.acknowledgeRinging(activeCalls, roomId, ws.inboxUserId);
+      if (!ack.ok) return;
+      sendToUser(ack.call.callerUserId, {
+        type: 'call_ringing',
+        roomId,
+        fromUserId: ws.inboxUserId,
+      });
       return;
     }
 
@@ -444,10 +491,18 @@ wss.on('connection', (ws, req) => {
         if (access.error) return;
         roomAccess.delete(roomId);
       }
-      sendToUser(msg.toUserId, {
+      const cancelled = room.cancelActiveCall(activeCalls, userActiveCall, {
+        roomId,
+        actorUserId: ws.inboxUserId,
+        reason: 'CANCELLED',
+      });
+      if (cancelled.error) return;
+      const target = cancelled.call?.calleeUserId || msg.toUserId;
+      sendToUser(target, {
         type: 'call_cancelled',
         fromUserId: ws.inboxUserId,
         roomId,
+        reason: 'cancelled',
       });
       return;
     }
@@ -495,19 +550,41 @@ wss.on('connection', (ws, req) => {
         const access = room.canJoinRoom(roomAccess, roomId, ws);
         if (access.error) return;
       }
-      sendToUser(msg.toUserId, {
+      const accepted = msg.accepted === true;
+      let callerTarget = msg.toUserId;
+      if (activeCalls.has(roomId)) {
+        const tx = room.respondToCall(activeCalls, userActiveCall, {
+          roomId,
+          actorUserId: ws.inboxUserId,
+          accepted,
+          responderSocketId: ws,
+        });
+        if (!tx.ok) {
+          ws.send(JSON.stringify({
+            type: 'call_cancelled',
+            fromUserId: room.normalizeUserId(msg.toUserId) || '',
+            roomId,
+            reason: tx.alreadyAccepted ? 'handled_elsewhere' : 'ended',
+          }));
+          return;
+        }
+        callerTarget = tx.call.callerUserId;
+      }
+      sendToUser(callerTarget, {
         type: 'call_response',
-        accepted: msg.accepted === true,
+        accepted,
         roomId,
         fromUserId: ws.inboxUserId,
+        reason: accepted ? 'accepted' : 'declined',
       });
-      // Dismiss any other open tabs/devices belonging to the recipient.
+      // Dismiss any other open tabs/devices belonging to the recipient without false missed-call alert.
       sendToUser(
         ws.inboxUserId,
         {
           type: 'call_cancelled',
-          fromUserId: room.normalizeUserId(msg.toUserId) || '',
+          fromUserId: room.normalizeUserId(callerTarget) || '',
           roomId,
+          reason: 'handled_elsewhere',
         },
         ws,
       );
@@ -664,10 +741,39 @@ wss.on('connection', (ws, req) => {
     const removed = room.removeUserSocket(userSockets, inboxes, ws);
     if (removed.userId && removed.remaining === 0) {
       broadcastPresence(removed.userId, false);
+      const pendingCall = room.getLiveActiveCall(activeCalls, userActiveCall, removed.userId);
+      if (pendingCall && (pendingCall.state === 'INVITING' || pendingCall.state === 'RINGING')) {
+        const ended = room.endActiveCallForRoom(
+          activeCalls,
+          userActiveCall,
+          pendingCall.roomId,
+          pendingCall.callerUserId === removed.userId ? 'CANCELLED' : 'UNREACHABLE',
+        );
+        if (ended) {
+          roomAccess.delete(ended.roomId);
+          if (ended.callerUserId === removed.userId) {
+            sendToUser(ended.calleeUserId, {
+              type: 'call_cancelled',
+              fromUserId: ended.callerUserId,
+              roomId: ended.roomId,
+              reason: 'caller_disconnected',
+            });
+          } else {
+            sendToUser(ended.callerUserId, {
+              type: 'call_response',
+              accepted: false,
+              roomId: ended.roomId,
+              fromUserId: ended.calleeUserId,
+              reason: 'unreachable',
+            });
+          }
+        }
+      }
     }
     const left = room.handleLeave(rooms, ws);
     if (left.room && left.peers === 0) {
       roomAccess.delete(left.room);
+      room.endActiveCallForRoom(activeCalls, userActiveCall, left.room, 'HANGUP');
     }
     console.log(`[signaling] close from=${clientIp} room=${roomId ?? '(none)'} code=${code}`);
     if (left.notifyPeers && left.room) {

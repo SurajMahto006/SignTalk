@@ -6,6 +6,13 @@ class WebRtcCallConfig {
 
   static const defaultSignalingPort = 8765;
 
+  /// Disabled by default for private calls to prevent uploading private audio
+  /// to the unpaid Gemini API; enable explicitly only for synthetic demo tests.
+  static bool get allowUnpaidGeminiDemoCaptions => const bool.fromEnvironment(
+    'ALLOW_UNPAID_GEMINI_DEMO_CAPTIONS',
+    defaultValue: false,
+  );
+
   static const _defaultStunUrls = <String>[
     'stun:stun.l.google.com:19302',
     'stun:stun1.l.google.com:19302',

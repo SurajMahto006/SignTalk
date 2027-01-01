@@ -49,7 +49,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Timer? _presenceHeartbeat;
   final _presence = CallPresence();
   StreamSubscription<IncomingCall>? _incomingSub;
-  StreamSubscription<({String roomId, String fromUserId})>? _cancelSub;
+  StreamSubscription<({String roomId, String fromUserId, String reason})>?
+  _cancelSub;
   StreamSubscription<PresenceEvent>? _presenceSub;
   StreamSubscription<LiveChatMessage>? _chatSub;
   final Map<String, StreamSubscription<List<Map<String, dynamic>>>>
@@ -82,10 +83,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         );
         return;
       }
+      if (_incoming?.roomId == call.roomId) return;
       // Close any modal bottom sheet or dialog so incoming call popup always surfaces immediately.
       Navigator.of(context).popUntil((route) => route.isFirst);
       _incomingTimeout?.cancel();
-      _incomingTimeout = Timer(const Duration(seconds: 45), () {
+      _incomingTimeout = Timer(const Duration(seconds: 35), () {
         if (!mounted) return;
         final missed = _incoming;
         if (missed != null && missed.roomId == call.roomId) {
@@ -94,6 +96,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         }
       });
       setState(() => _incoming = call);
+      _presence.acknowledgeRinging(
+        toUserId: call.fromUserId,
+        roomId: call.roomId,
+      );
     });
 
     _cancelSub = _presence.cancellations.listen((cancel) {
@@ -103,7 +109,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         _incomingTimeout?.cancel();
         _incomingTimeout = null;
         setState(() => _incoming = null);
-        _notifyMissedCall(current);
+        if (cancel.reason != 'handled_elsewhere' && cancel.reason != 'ended') {
+          _notifyMissedCall(current);
+        }
       }
     });
 
@@ -274,6 +282,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _presence.stop();
       _presenceHeartbeat?.cancel();
       _presenceHeartbeat = null;
+      _incomingTimeout?.cancel();
+      _incomingTimeout = null;
+      if (_incoming != null || _videoCallOpen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() {
+            _incoming = null;
+            _videoCallOpen = false;
+          });
+        });
+      }
       _contactsListened?.unbind(notify: false);
       for (final sub in _sharedChatSubs.values) {
         unawaited(sub.cancel());

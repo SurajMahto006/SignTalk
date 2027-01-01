@@ -24,7 +24,7 @@ class SpeechRecognitionService {
   final SpeechToText _speech;
   final Future<String?> Function() _tokenProvider;
   final GeminiSpeech _gemini = GeminiSpeech();
-  bool useGemini = true;
+  bool useGemini = WebRtcCallConfig.allowUnpaidGeminiDemoCaptions;
 
   bool _initialized = false;
   bool _listening = false;

@@ -43,10 +43,87 @@ test('inbox delivers a call only when that person is connected', () => {
 
 test('canRelay allows offer answer candidate gesture_caption isl_caption', () => {
   assert.equal(room.canRelay({ type: 'offer' }), true);
+  assert.equal(room.canRelay({ type: 'media_state' }), true);
   assert.equal(room.canRelay({ type: 'gesture_caption' }), true);
   assert.equal(room.canRelay({ type: 'isl_caption' }), true);
   assert.equal(room.canRelay({ type: 'speech_caption' }), true);
   assert.equal(room.canRelay({ type: 'join' }), false);
+});
+
+test('authoritative call state handles ringing ACK, simultaneous glare, busy, and atomic acceptance', () => {
+  const activeCalls = new Map();
+  const userActiveCall = new Map();
+
+  // Reject self call
+  const selfRes = room.createCallInvite(activeCalls, userActiveCall, {
+    roomId: 'call-self',
+    callerUserId: 'alice01',
+    calleeUserId: 'alice01',
+  });
+  assert.equal(selfRes.ok, false);
+  assert.equal(selfRes.reason, 'self');
+
+  // Valid A -> B invite starts INVITING
+  const inv = room.createCallInvite(activeCalls, userActiveCall, {
+    roomId: 'call-ab-1',
+    callerUserId: 'alice01',
+    calleeUserId: 'bob01',
+  });
+  assert.equal(inv.ok, true);
+  assert.equal(inv.call.state, 'INVITING');
+
+  // Simultaneous B -> A collapses into existing invite without duplicate room
+  const glare = room.createCallInvite(activeCalls, userActiveCall, {
+    roomId: 'call-ba-2',
+    callerUserId: 'bob01',
+    calleeUserId: 'alice01',
+  });
+  assert.equal(glare.ok, false);
+  assert.equal(glare.reason, 'simultaneous');
+  assert.equal(glare.existingRoomId, 'call-ab-1');
+
+  // Third user C -> B gets busy
+  const busy = room.createCallInvite(activeCalls, userActiveCall, {
+    roomId: 'call-cb-3',
+    callerUserId: 'carol01',
+    calleeUserId: 'bob01',
+  });
+  assert.equal(busy.ok, false);
+  assert.equal(busy.reason, 'busy');
+
+  // Caller cannot ACK its own invite; callee ACK moves to RINGING
+  assert.equal(room.acknowledgeRinging(activeCalls, 'call-ab-1', 'alice01').ok, false);
+  const ack = room.acknowledgeRinging(activeCalls, 'call-ab-1', 'bob01');
+  assert.equal(ack.ok, true);
+  assert.equal(ack.call.state, 'RINGING');
+
+  // First accept wins atomically; second tab gets alreadyAccepted
+  const acc1 = room.respondToCall(activeCalls, userActiveCall, {
+    roomId: 'call-ab-1',
+    actorUserId: 'bob01',
+    accepted: true,
+    responderSocketId: 'sock-1',
+  });
+  assert.equal(acc1.ok, true);
+  assert.equal(acc1.call.state, 'ACCEPTED');
+
+  const acc2 = room.respondToCall(activeCalls, userActiveCall, {
+    roomId: 'call-ab-1',
+    actorUserId: 'bob01',
+    accepted: true,
+    responderSocketId: 'sock-2',
+  });
+  assert.equal(acc2.ok, false);
+  assert.equal(acc2.alreadyAccepted, true);
+
+  // Room end releases locks for next call
+  room.endActiveCallForRoom(activeCalls, userActiveCall, 'call-ab-1', 'HANGUP');
+  const nextCall = room.createCallInvite(activeCalls, userActiveCall, {
+    roomId: 'call-cb-4',
+    callerUserId: 'carol01',
+    calleeUserId: 'bob01',
+  });
+  assert.equal(nextCall.ok, true);
 });
 
 for (const leaver of ['host', 'guest']) {
