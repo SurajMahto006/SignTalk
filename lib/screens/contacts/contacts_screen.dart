@@ -80,171 +80,209 @@ class _ContactsScreenState extends State<ContactsScreen>
 
     return ListenableBuilder(
       listenable: contactsService,
-      builder: (context, _) => Scaffold(
-      backgroundColor: SignTalkColors.background,
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(115),
-        child: Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            border: Border(
-              bottom: BorderSide(color: SignTalkColors.border, width: 1),
-            ),
-          ),
-          child: SafeArea(
+      builder: (context, _) {
+        final compactWidth = MediaQuery.sizeOf(context).width < 360;
+        return Scaffold(
+          backgroundColor: SignTalkColors.background,
+          body: SafeArea(
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 6, 16, 4),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new,
-                          size: 20,
-                          color: SignTalkColors.primaryBlue,
-                        ),
-                        tooltip: 'Back to Home',
-                        onPressed: widget.onBack,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text(
-                              'Contacts',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                color: SignTalkColors.primaryText,
-                              ),
-                            ),
-                            Text(
-                              '${contactsService.savedContacts.length} saved contacts',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: SignTalkColors.secondaryText,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      FilledButton.icon(
-                        onPressed: () =>
-                            _showAddContactSheet(context, contactsService),
-                        icon: const Icon(Icons.person_add_alt_1, size: 17),
-                        label: const Text('Add Contact'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: SignTalkColors.primaryBlue,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                TabBar(
-                  controller: _tabController,
-                  labelColor: SignTalkColors.primaryBlue,
-                  unselectedLabelColor: SignTalkColors.secondaryText,
-                  indicatorColor: SignTalkColors.primaryBlue,
-                  indicatorWeight: 3,
-                  labelStyle: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                  ),
-                  tabs: [
-                    Tab(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Text('Saved Contacts'),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: SignTalkColors.blueTint,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              '${contactsService.savedContacts.length}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: SignTalkColors.primaryBlue,
-                              ),
-                            ),
-                          ),
-                        ],
+                Container(
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    border: Border(
+                      bottom: BorderSide(
+                        color: SignTalkColors.border,
+                        width: 1,
                       ),
                     ),
-                    Tab(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Text('Requests'),
-                          if (contactsService.pendingIncomingCount > 0) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          compactWidth ? 4 : 10,
+                          6,
+                          compactWidth ? 10 : 16,
+                          4,
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              icon: const Icon(
+                                Icons.arrow_back_ios_new,
+                                size: 20,
+                                color: SignTalkColors.primaryBlue,
                               ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFF4D4F),
-                                borderRadius: BorderRadius.circular(10),
+                              tooltip: 'Back to Home',
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
                               ),
-                              child: Text(
-                                '${contactsService.pendingIncomingCount}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                              onPressed: widget.onBack,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Text(
+                                    'Contacts',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w800,
+                                      color: SignTalkColors.primaryText,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${contactsService.savedContacts.length} saved contacts',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: SignTalkColors.secondaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            FilledButton.icon(
+                              onPressed: () =>
+                                  _showAddContactSheet(context, contactsService),
+                              icon: const Icon(
+                                Icons.person_add_alt_1,
+                                size: 17,
+                              ),
+                              label: Text(compactWidth ? 'Add' : 'Add Contact'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: SignTalkColors.primaryBlue,
+                                minimumSize: const Size(0, 44),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: compactWidth ? 10 : 14,
+                                  vertical: 8,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                textStyle: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                      TabBar(
+                        controller: _tabController,
+                        labelColor: SignTalkColors.primaryBlue,
+                        unselectedLabelColor: SignTalkColors.secondaryText,
+                        indicatorColor: SignTalkColors.primaryBlue,
+                        indicatorWeight: 3,
+                        labelStyle: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                        tabs: [
+                          Tab(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Flexible(
+                                  child: Text(
+                                    'Saved Contacts',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: SignTalkColors.blueTint,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '${contactsService.savedContacts.length}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: SignTalkColors.primaryBlue,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Tab(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Flexible(
+                                  child: Text(
+                                    'Requests',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (contactsService.pendingIncomingCount >
+                                    0) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFFF4D4F),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      '${contactsService.pendingIncomingCount}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildSavedContactsTab(contactsService),
+                      _buildRequestsTab(contactsService),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-        ),
-      ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildSavedContactsTab(contactsService),
-          _buildRequestsTab(contactsService),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAddContactSheet(context, contactsService),
-        backgroundColor: SignTalkColors.primaryBlue,
-        icon: const Icon(Icons.person_add, color: Colors.white),
-        label: const Text(
-          'Find Contact',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-      ),
-    ),
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: () => _showAddContactSheet(context, contactsService),
+            backgroundColor: SignTalkColors.primaryBlue,
+            icon: const Icon(Icons.person_add, color: Colors.white),
+            label: const Text(
+              'Find Contact',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -332,10 +370,10 @@ class _ContactsScreenState extends State<ContactsScreen>
 
   Widget _buildEmptySavedState(ContactsService service) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
             Container(
               width: 72,
@@ -398,10 +436,10 @@ class _ContactsScreenState extends State<ContactsScreen>
 
     if (incoming.isEmpty && outgoing.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
                 width: 70,

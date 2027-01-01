@@ -22,6 +22,7 @@ import '../services/contacts/contacts_service.dart';
 import '../services/permissions/device_permission_status.dart';
 import '../services/webrtc/call_presence.dart';
 import '../theme/sign_talk_colors.dart';
+import '../widgets/sign_talk_logo.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key, required this.permissionStatus});
@@ -340,14 +341,59 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final viewportWidth = MediaQuery.sizeOf(context).width;
-    final appWidth = viewportWidth < 390
-        ? viewportWidth
-        : (viewportWidth < 760 ? 520.0 : 640.0);
+    final useSidebar = viewportWidth >= 840;
+    final expandedSidebar = viewportWidth >= 1120;
     final canPopShell = _selectedIndex == 0 &&
         _activeTool == null &&
         !_videoCallOpen &&
         _incoming == null &&
         _chatContact == null;
+
+    final mainContent = _incoming != null && !_videoCallOpen
+        ? _IncomingCallView(
+            call: _incoming!,
+            onAccept: _acceptIncoming,
+            onDecline: _declineIncoming,
+          )
+        : _videoCallOpen
+        ? VideoCallScreen(
+            contactName: _contactName,
+            peerUserId: _peerUserId,
+            roomId: _callRoomId,
+            outgoing: _outgoingCall,
+            audioOnly: _audioOnlyCall,
+            presence: _presence,
+            onClose: () => setState(() => _videoCallOpen = false),
+          )
+        : _activeTool == 'contacts'
+        ? ContactsScreen(
+            initialTabIndex: _contactsInitialTab,
+            onBack: _closeTool,
+            onOpenChat: (handleOrName) {
+              _closeTool();
+              _openContactConversation(handleOrName);
+            },
+            onOpenVideoCall: (handleOrName) {
+              _closeTool();
+              _openContactVideoCall(handleOrName);
+            },
+          )
+        : _activeTool == 'sign'
+        ? SignToTextScreen(
+            onBack: _closeTool,
+            onOpenSettings: _openSettings,
+            onSendToConversations: _sendSignTextToConversation,
+          )
+        : _activeTool == 'speech'
+        ? SpeechToTextScreen(
+            onBack: _closeTool,
+            onOpenSettings: _openSettings,
+            onSendToConversations: _sendSpeechTextToConversation,
+          )
+        : _activeTool == 'learn'
+        ? LearnIslScreen(onBack: _closeTool)
+        : _buildTabBody();
+
     return PopScope(
       canPop: canPopShell,
       onPopInvokedWithResult: (didPop, _) {
@@ -371,71 +417,49 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       child: Scaffold(
         backgroundColor: SignTalkColors.background,
         body: SafeArea(
-          child: Center(
-            child: SizedBox(
-              width: appWidth,
-              child: DecoratedBox(
-                decoration: const BoxDecoration(color: SignTalkColors.background),
-                child: Column(
+          child: useSidebar && !_videoCallOpen && _incoming == null
+              ? Row(
                   children: [
-                    Expanded(
-                      child: _incoming != null && !_videoCallOpen
-                          ? _IncomingCallView(
-                              call: _incoming!,
-                              onAccept: _acceptIncoming,
-                              onDecline: _declineIncoming,
-                            )
-                          : _videoCallOpen
-                          ? VideoCallScreen(
-                              contactName: _contactName,
-                              peerUserId: _peerUserId,
-                              roomId: _callRoomId,
-                              outgoing: _outgoingCall,
-                              audioOnly: _audioOnlyCall,
-                              presence: _presence,
-                              onClose: () =>
-                                  setState(() => _videoCallOpen = false),
-                            )
-                          : _activeTool == 'contacts'
-                          ? ContactsScreen(
-                              initialTabIndex: _contactsInitialTab,
-                              onBack: _closeTool,
-                              onOpenChat: (handleOrName) {
-                                _closeTool();
-                                _openContactConversation(handleOrName);
-                              },
-                              onOpenVideoCall: (handleOrName) {
-                                _closeTool();
-                                _openContactVideoCall(handleOrName);
-                              },
-                            )
-                          : _activeTool == 'sign'
-                          ? SignToTextScreen(
-                              onBack: _closeTool,
-                              onOpenSettings: _openSettings,
-                              onSendToConversations: _sendSignTextToConversation,
-                            )
-                          : _activeTool == 'speech'
-                          ? SpeechToTextScreen(
-                              onBack: _closeTool,
-                              onOpenSettings: _openSettings,
-                              onSendToConversations:
-                                  _sendSpeechTextToConversation,
-                            )
-                          : _activeTool == 'learn'
-                          ? LearnIslScreen(onBack: _closeTool)
-                          : _buildTabBody(),
+                    _DesktopSidebar(
+                      expanded: expandedSidebar,
+                      selectedIndex: _activeTool == null ? _selectedIndex : -1,
+                      activeTool: _activeTool,
+                      onSelectTab: _onTabSelected,
+                      onSelectContacts: _openContacts,
+                      onSelectSign: _openSignToText,
+                      onSelectSpeech: _openSpeechToText,
+                      onSelectLearn: _openLearn,
                     ),
-                    if (!_videoCallOpen && _incoming == null)
-                      _SignTalkBottomNav(
-                        selectedIndex: _selectedIndex,
-                        onSelected: _onTabSelected,
+                    Expanded(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1080),
+                          child: mainContent,
+                        ),
                       ),
+                    ),
                   ],
+                )
+              : Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        color: SignTalkColors.background,
+                      ),
+                      child: Column(
+                        children: [
+                          Expanded(child: mainContent),
+                          if (!_videoCallOpen && _incoming == null)
+                            _SignTalkBottomNav(
+                              selectedIndex: _selectedIndex,
+                              onSelected: _onTabSelected,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
         ),
       ),
     );
@@ -658,6 +682,213 @@ class _TabPlaceholder extends StatelessWidget {
   }
 }
 
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    required this.expanded,
+    required this.selectedIndex,
+    required this.activeTool,
+    required this.onSelectTab,
+    required this.onSelectContacts,
+    required this.onSelectSign,
+    required this.onSelectSpeech,
+    required this.onSelectLearn,
+  });
+
+  final bool expanded;
+  final int selectedIndex;
+  final String? activeTool;
+  final ValueChanged<int> onSelectTab;
+  final VoidCallback onSelectContacts;
+  final VoidCallback onSelectSign;
+  final VoidCallback onSelectSpeech;
+  final VoidCallback onSelectLearn;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: expanded ? 228 : 80,
+      decoration: const BoxDecoration(
+        color: SignTalkColors.card,
+        border: Border(right: BorderSide(color: SignTalkColors.border)),
+      ),
+      padding: EdgeInsets.symmetric(
+        horizontal: expanded ? 14 : 10,
+        vertical: 16,
+      ),
+      child: Column(
+        crossAxisAlignment:
+            expanded ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment: expanded
+                ? MainAxisAlignment.start
+                : MainAxisAlignment.center,
+            children: [
+              const SignTalkLogo(size: 38, borderRadius: 10),
+              if (expanded) ...[
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'SignTalk',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: SignTalkColors.primaryText,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 20),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.home_outlined,
+            selectedIcon: Icons.home_rounded,
+            label: 'Home',
+            selected: selectedIndex == 0 && activeTool == null,
+            onTap: () => onSelectTab(0),
+          ),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.chat_bubble_outline,
+            selectedIcon: Icons.chat_bubble,
+            label: 'Chats',
+            selected: selectedIndex == 2 && activeTool == null,
+            onTap: () => onSelectTab(2),
+          ),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.people_alt_outlined,
+            selectedIcon: Icons.people_alt,
+            label: 'Contacts',
+            selected: activeTool == 'contacts',
+            onTap: onSelectContacts,
+          ),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.history_outlined,
+            selectedIcon: Icons.history,
+            label: 'Logs',
+            selected: selectedIndex == 1 && activeTool == null,
+            onTap: () => onSelectTab(1),
+          ),
+          const Divider(height: 24, color: SignTalkColors.border),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.back_hand_outlined,
+            selectedIcon: Icons.back_hand,
+            label: 'Sign to Text',
+            selected: activeTool == 'sign',
+            onTap: onSelectSign,
+          ),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.mic_none_outlined,
+            selectedIcon: Icons.mic,
+            label: 'Speech to Text',
+            selected: activeTool == 'speech',
+            onTap: onSelectSpeech,
+          ),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.menu_book_outlined,
+            selectedIcon: Icons.menu_book,
+            label: 'Learn ISL',
+            selected: activeTool == 'learn',
+            onTap: onSelectLearn,
+          ),
+          const Spacer(),
+          _SidebarItem(
+            expanded: expanded,
+            icon: Icons.settings_outlined,
+            selectedIcon: Icons.settings,
+            label: 'Settings',
+            selected: selectedIndex == 3 && activeTool == null,
+            onTap: () => onSelectTab(3),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SidebarItem extends StatelessWidget {
+  const _SidebarItem({
+    required this.expanded,
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final bool expanded;
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = selected
+        ? SignTalkColors.primaryBlue
+        : SignTalkColors.secondaryText;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Tooltip(
+        message: expanded ? '' : label,
+        child: Material(
+          color: selected ? SignTalkColors.blueTint : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: expanded ? 12 : 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  mainAxisAlignment: expanded
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.center,
+                  children: [
+                    Icon(selected ? selectedIcon : icon, size: 21, color: fg),
+                    if (expanded) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected
+                                ? SignTalkColors.primaryBlue
+                                : SignTalkColors.primaryText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SignTalkBottomNav extends StatelessWidget {
   const _SignTalkBottomNav({
     required this.selectedIndex,
@@ -675,38 +906,45 @@ class _SignTalkBottomNav extends StatelessWidget {
         border: Border(top: BorderSide(color: SignTalkColors.border)),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+        padding: const EdgeInsets.fromLTRB(8, 6, 8, 12),
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            _NavItem(
-              label: 'Home',
-              icon: Icons.home,
-              selectedIcon: Icons.home,
-              filledWhenSelected: true,
-              selected: selectedIndex == 0,
-              onTap: () => onSelected(0),
+            Expanded(
+              child: _NavItem(
+                label: 'Home',
+                icon: Icons.home_outlined,
+                selectedIcon: Icons.home,
+                filledWhenSelected: true,
+                selected: selectedIndex == 0,
+                onTap: () => onSelected(0),
+              ),
             ),
-            _NavItem(
-              label: 'Logs',
-              icon: Icons.history_outlined,
-              selectedIcon: Icons.history,
-              selected: selectedIndex == 1,
-              onTap: () => onSelected(1),
+            Expanded(
+              child: _NavItem(
+                label: 'Logs',
+                icon: Icons.history_outlined,
+                selectedIcon: Icons.history,
+                selected: selectedIndex == 1,
+                onTap: () => onSelected(1),
+              ),
             ),
-            _NavItem(
-              label: 'Chats',
-              icon: Icons.chat_bubble_outline,
-              selectedIcon: Icons.chat_bubble,
-              selected: selectedIndex == 2,
-              onTap: () => onSelected(2),
+            Expanded(
+              child: _NavItem(
+                label: 'Chats',
+                icon: Icons.chat_bubble_outline,
+                selectedIcon: Icons.chat_bubble,
+                selected: selectedIndex == 2,
+                onTap: () => onSelected(2),
+              ),
             ),
-            _NavItem(
-              label: 'Settings',
-              icon: Icons.settings_outlined,
-              selectedIcon: Icons.settings,
-              selected: selectedIndex == 3,
-              onTap: () => onSelected(3),
+            Expanded(
+              child: _NavItem(
+                label: 'Settings',
+                icon: Icons.settings_outlined,
+                selectedIcon: Icons.settings,
+                selected: selectedIndex == 3,
+                onTap: () => onSelected(3),
+              ),
             ),
           ],
         ),
@@ -739,32 +977,46 @@ class _NavItem extends StatelessWidget {
         : SignTalkColors.secondaryText;
     final iconData = selected ? selectedIcon : icon;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: SizedBox(
-          width: 70,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                iconData,
-                size: 22,
-                color: color,
-                fill: selected && filledWhenSelected ? 1.0 : 0.0,
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: label,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    iconData,
+                    size: 22,
+                    color: color,
+                    fill: selected && filledWhenSelected ? 1.0 : 0.0,
+                  ),
+                  const SizedBox(height: 3),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w500,
+                        color: color,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: color,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -791,81 +1043,105 @@ class _IncomingCallView extends StatelessWidget {
     final hasPhoto = call.fromPhotoUrl.trim().isNotEmpty;
     return ColoredBox(
       color: const Color(0xFF0B0B0C),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28),
-        child: Column(
-          children: [
-            const Spacer(),
-            CircleAvatar(
-              radius: 52,
-              backgroundColor: SignTalkColors.primaryBlue,
-              foregroundImage: hasPhoto ? NetworkImage(call.fromPhotoUrl) : null,
-              child: Text(
-                initial,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 40,
-                  fontWeight: FontWeight.w700,
-                ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 40).clamp(0, double.infinity),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const SizedBox(height: 12),
+                  Column(
+                    children: [
+                      CircleAvatar(
+                        radius: 48,
+                        backgroundColor: SignTalkColors.primaryBlue,
+                        foregroundImage:
+                            hasPhoto ? NetworkImage(call.fromPhotoUrl) : null,
+                        child: Text(
+                          initial,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 36,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        call.fromName,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '@${call.fromUserId}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white12,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          call.audioOnly
+                              ? 'Incoming audio call'
+                              : 'Incoming video call',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceEvenly,
+                      spacing: 48,
+                      runSpacing: 16,
+                      children: [
+                        _RoundCallButton(
+                          color: SignTalkColors.callRed,
+                          icon: Icons.call_end,
+                          label: 'Decline',
+                          onPressed: onDecline,
+                        ),
+                        _RoundCallButton(
+                          color: const Color(0xFF22C55E),
+                          icon: call.audioOnly ? Icons.call : Icons.videocam,
+                          label: 'Accept',
+                          onPressed: onAccept,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 20),
-            Text(
-              call.fromName,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '@${call.fromUserId}',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              decoration: BoxDecoration(
-                color: Colors.white12,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                call.audioOnly ? 'Incoming audio call' : 'Incoming video call',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            const Spacer(),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _RoundCallButton(
-                  color: SignTalkColors.callRed,
-                  icon: Icons.call_end,
-                  label: 'Decline',
-                  onPressed: onDecline,
-                ),
-                _RoundCallButton(
-                  color: const Color(0xFF22C55E),
-                  icon: call.audioOnly ? Icons.call : Icons.videocam,
-                  label: 'Accept',
-                  onPressed: onAccept,
-                ),
-              ],
-            ),
-            const SizedBox(height: 36),
-          ],
-        ),
+          );
+        },
       ),
     );
   }

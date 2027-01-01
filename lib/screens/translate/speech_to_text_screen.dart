@@ -219,51 +219,57 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
     return ListenableBuilder(
       listenable: tts,
       builder: (context, _) {
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: _ScreenHeader(
-                onBack: widget.onBack,
-                onSettings: widget.onOpenSettings ??
-                    () => _showSnack('Open the Settings tab for speech preferences.'),
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final shortViewport = constraints.maxHeight < 500;
+            final cameraWidget = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: _TalkingCamera(
+                cameraActive: _cameraActive,
+                viewType: SignTalkScope.of(context).cameraPreview.viewType,
+                errorMessage: _cameraError,
+                caption: !captionsEnabled
+                    ? 'Captions hidden in Settings'
+                    : (_textController.text.trim().isEmpty
+                          ? statusText
+                          : _textController.text),
               ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: _TalkingCamera(
-                  cameraActive: _cameraActive,
-                  viewType: SignTalkScope.of(context).cameraPreview.viewType,
-                  errorMessage: _cameraError,
-                  caption: !captionsEnabled
-                      ? 'Captions hidden in Settings'
-                      : (_textController.text.trim().isEmpty
-                            ? statusText
-                            : _textController.text),
-                ),
-              ),
-            ),
-            Padding(
+            );
+            final controlsWidget = Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               child: Column(
                 children: [
                   Text(statusText, textAlign: TextAlign.center),
-                  const Text('Speech may be processed online.', textAlign: TextAlign.center),
+                  const Text(
+                    'Speech may be processed online.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton(
                           onPressed: () => unawaited(_togglePause()),
-                          child: Text(_lastError != null && !_isPaused
-                              ? 'Retry captions'
-                              : _isPaused ? 'Resume captions' : 'Pause captions'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                          ),
+                          child: Text(
+                            _lastError != null && !_isPaused
+                                ? 'Retry captions'
+                                : _isPaused
+                                    ? 'Resume captions'
+                                    : 'Pause captions',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: OutlinedButton(
                           onPressed: _clearTranscript,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                          ),
                           child: const Text('Clear'),
                         ),
                       ),
@@ -272,7 +278,9 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
                   const SizedBox(height: 8),
                   FilledButton(
                     onPressed: _sendToConversations,
-                    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                    ),
                     child: const Text('Send to Conversations'),
                   ),
                   if (tts.isSpeaking)
@@ -282,8 +290,44 @@ class _SpeechToTextScreenState extends State<SpeechToTextScreen> {
                     ),
                 ],
               ),
-            ),
-          ],
+            );
+
+            if (shortViewport) {
+              return ListView(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: _ScreenHeader(
+                      onBack: widget.onBack,
+                      onSettings: widget.onOpenSettings ??
+                          () => _showSnack(
+                            'Open the Settings tab for speech preferences.',
+                          ),
+                    ),
+                  ),
+                  SizedBox(height: 220, child: cameraWidget),
+                  controlsWidget,
+                ],
+              );
+            }
+
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: _ScreenHeader(
+                    onBack: widget.onBack,
+                    onSettings: widget.onOpenSettings ??
+                        () => _showSnack(
+                          'Open the Settings tab for speech preferences.',
+                        ),
+                  ),
+                ),
+                Expanded(child: cameraWidget),
+                controlsWidget,
+              ],
+            );
+          },
         );
       },
     );
@@ -304,10 +348,10 @@ class _ScreenHeader extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onBack,
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(24),
             child: const SizedBox(
-              width: 36,
-              height: 36,
+              width: 48,
+              height: 48,
               child: Icon(Icons.arrow_back_ios_new, size: 20, color: SignTalkColors.primaryText),
             ),
           ),
@@ -323,10 +367,10 @@ class _ScreenHeader extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onSettings,
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(24),
             child: const SizedBox(
-              width: 36,
-              height: 36,
+              width: 48,
+              height: 48,
               child: Icon(Icons.settings_outlined, size: 22, color: SignTalkColors.primaryText),
             ),
           ),

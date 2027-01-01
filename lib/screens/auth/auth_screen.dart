@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/cloud/cloud_database.dart';
 import '../../widgets/google_logo.dart';
+import '../../widgets/sign_talk_logo.dart';
 
 enum _AuthView {
   signIn,
@@ -619,18 +620,10 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Widget _buildBrandMark({double size = 40}) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: _primaryBlue,
-        borderRadius: BorderRadius.circular(size * 0.26),
-      ),
-      child: Icon(
-        Icons.waving_hand_rounded,
-        color: _surfaceWhite,
-        size: size * 0.54,
-      ),
+    return SignTalkLogo(
+      size: size,
+      borderRadius: size * 0.26,
+      padding: 2,
     );
   }
 
@@ -794,19 +787,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     }
                   },
           ),
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: _leftPanelBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.waving_hand_rounded,
-              size: 17,
-              color: _primaryBlue,
-            ),
-          ),
+          _buildBrandMark(size: 32),
         ],
       );
     }
@@ -817,27 +798,33 @@ class _AuthScreenState extends State<AuthScreen> {
         children: [
           _buildBrandMark(size: 38),
           const SizedBox(width: 12),
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'SignTalk',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: _navyInk,
-                  letterSpacing: -0.2,
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'SignTalk',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: _navyInk,
+                    letterSpacing: -0.2,
+                  ),
                 ),
-              ),
-              Text(
-                'Bridging ISL & Speech',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                  color: _mutedInk,
+                Text(
+                  'Bridging ISL & Speech',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: _mutedInk,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -1731,75 +1718,82 @@ class _AuthScreenState extends State<AuthScreen> {
           const SizedBox(height: 22),
           _buildBanners(),
           _buildFieldLabel('Phone number'),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 118,
-                child: DropdownButtonFormField<_DialCountry>(
-                  initialValue: _selectedCountry,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: _surfaceWhite,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 14,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: _borderColor),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: _borderColor),
+          LayoutBuilder(
+            builder: (context, phoneConstraints) {
+              final narrowPhone = phoneConstraints.maxWidth < 340;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: narrowPhone ? 104 : 118,
+                    child: DropdownButtonFormField<_DialCountry>(
+                      initialValue: _selectedCountry,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: _surfaceWhite,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 14,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: _borderColor),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: _borderColor),
+                        ),
+                      ),
+                      items: _dialCountries
+                          .map(
+                            (country) => DropdownMenuItem<_DialCountry>(
+                              value: country,
+                              child: Text(
+                                country.label,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: _navyInk,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _isLoading
+                          ? null
+                          : (value) {
+                              if (value != null) {
+                                setState(() => _selectedCountry = value);
+                              }
+                            },
                     ),
                   ),
-                  items: _dialCountries
-                      .map(
-                        (country) => DropdownMenuItem<_DialCountry>(
-                          value: country,
-                          child: Text(
-                            country.label,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
-                              color: _navyInk,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _isLoading
-                      ? null
-                      : (value) {
-                          if (value != null) {
-                            setState(() => _selectedCountry = value);
-                          }
-                        },
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextFormField(
-                  controller: _phoneController,
-                  keyboardType: TextInputType.phone,
-                  textInputAction: TextInputAction.done,
-                  autofillHints: const [AutofillHints.telephoneNumber],
-                  onFieldSubmitted: (_) => _isLoading ? null : _sendPhoneOtp(),
-                  decoration: _inputDecoration(hintText: '98765 43210'),
-                  validator: (value) {
-                    final full = _fullPhoneInput();
-                    final normalized = CloudDatabase.normalizePhone(full);
-                    if (!normalized.startsWith('+') || normalized.length < 8) {
-                      return 'Enter a valid mobile number.';
-                    }
-                    return null;
-                  },
-                ),
-              ),
-            ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _phoneController,
+                      keyboardType: TextInputType.phone,
+                      textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.telephoneNumber],
+                      onFieldSubmitted: (_) =>
+                          _isLoading ? null : _sendPhoneOtp(),
+                      decoration: _inputDecoration(hintText: '98765 43210'),
+                      validator: (value) {
+                        final full = _fullPhoneInput();
+                        final normalized = CloudDatabase.normalizePhone(full);
+                        if (!normalized.startsWith('+') ||
+                            normalized.length < 8) {
+                          return 'Enter a valid mobile number.';
+                        }
+                        return null;
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           const Text(
@@ -1880,9 +1874,10 @@ class _AuthScreenState extends State<AuthScreen> {
         _buildFieldLabel('Verification code'),
         LayoutBuilder(
           builder: (context, otpConstraints) {
-            final totalGap = 8.0 * 5;
+            final gap = otpConstraints.maxWidth < 310 ? 6.0 : 8.0;
+            final totalGap = gap * 5;
             final boxWidth = ((otpConstraints.maxWidth - totalGap) / 6).clamp(
-              40.0,
+              34.0,
               58.0,
             );
             return Stack(
