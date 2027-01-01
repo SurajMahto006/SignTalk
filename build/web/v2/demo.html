@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SignTalk v2 — Live Experimental ISL Webcam Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --card: #162033;
+      --border: #2a3954;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .notice {
+      background: #1e293b; border-left: 4px solid var(--warn); padding: 10px 14px;
+      border-radius: 6px; font-size: 13px; color: #fde68a; margin-bottom: 16px;
+    }
+    .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: start; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .stage { position: relative; background: #020617; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+    video, canvas { display: block; width: 100%; max-height: 460px; object-fit: contain; }
+    canvas.overlay { position: absolute; inset: 0; pointer-events: none; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    button { padding: 9px 14px; border-radius: 7px; border: 1px solid var(--border); background: #334155; color: var(--text); cursor: pointer; font-weight: 600; }
+    button.primary { background: #0284c7; border-color: #38bdf8; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .pill { padding: 4px 9px; border-radius: 999px; background: #0b1120; border: 1px solid var(--border); font-size: 12px; }
+    .pill.ok { border-color: var(--good); color: #86efac; }
+    .pill.warn { border-color: var(--warn); color: #fde68a; }
+    .pill.bad { border-color: var(--bad); color: #fca5a5; }
+    .prediction-box {
+      padding: 16px; border-radius: 8px; background: #0b1120; border: 1px solid var(--border); margin-bottom: 12px;
+    }
+    .pred-label { font-size: 28px; font-weight: 700; color: var(--accent); margin-bottom: 4px; }
+    .pred-meta { font-size: 13px; color: var(--muted); }
+    label { display: block; font-size: 12px; color: var(--muted); margin-top: 10px; }
+    input[type="range"] { width: 100%; }
+    pre { background: #0b1120; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; max-height: 180px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>SignTalk v2 — Live Experimental ISL Webcam Demo</h1>
+  <div class="notice">
+    Experimental 10-class prototype trained on INCLUDE Holistic poses + v2 `(32, 135)` preprocessing.
+    Vocabulary glosses are provisional (not expert-validated or complete ISL translation).
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="stage">
+        <video id="webcam" playsinline muted></video>
+        <canvas id="overlay" class="overlay"></canvas>
+      </div>
+      <div class="row">
+        <button id="startBtn" class="primary">Start Camera</button>
+        <button id="stopBtn" disabled>Stop Camera</button>
+        <label style="margin:0; display:flex; align-items:center; gap:6px;">
+          Mode:
+          <select id="captureModeSelect" style="padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:#0b1120; color:var(--text);">
+            <option value="continuous" selected>Continuous (3500ms + Auto-Seg)</option>
+            <option value="isolated">Isolated Capture (Start -> End)</option>
+          </select>
+        </label>
+        <label style="margin:0; display:flex; align-items:center; gap:6px;">
+          <input id="mirrorPreviewCheck" type="checkbox" checked /> Mirror Preview (CSS)
+        </label>
+        <label style="margin:0; display:flex; align-items:center; gap:6px;">
+          <input id="mirroredInputCheck" type="checkbox" /> Pre-mirrored Input Pixels
+        </label>
+      </div>
+      <div class="row" id="isolatedControls" style="display:none;">
+        <button id="isoStartBtn" class="primary" disabled>Start Sign Capture</button>
+        <button id="isoEndBtn" disabled>End &amp; Classify</button>
+        <button id="isoCancelBtn" disabled>Cancel</button>
+        <button id="isoDownloadBtn" disabled>Download Last Isolated Clip (JSON)</button>
+        <span class="pill" id="pillIsoStatus">Isolated: Ready</span>
+      </div>
+      <div class="row">
+        <span class="pill" id="pillModel">Model: Loading...</span>
+        <span class="pill" id="pillMode">Mode: Continuous</span>
+        <span class="pill" id="pillFps">FPS: 0.0</span>
+        <span class="pill" id="pillLatency">Latency: — ms</span>
+        <span class="pill" id="pillPose">Shoulders: —</span>
+        <span class="pill" id="pillHands">Hands: —</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="prediction-box">
+        <div class="pill" id="statusBadge" style="display:inline-block; margin-bottom:8px;">IDLE</div>
+        <div class="pred-label" id="predLabel">Waiting for camera...</div>
+        <div class="pred-meta" id="predMeta">Confidence: — | Margin: — | Raw: —</div>
+      </div>
+
+      <label>Confidence Threshold: <span id="threshVal">0.60</span></label>
+      <input id="threshSlider" type="range" min="0.35" max="0.90" step="0.05" value="0.60" />
+
+      <label>Temporal Smoothing (consecutive hits): <span id="smoothVal">2</span></label>
+      <input id="smoothSlider" type="range" min="1" max="4" step="1" value="2" />
+
+      <label>Repeat Cooldown (ms): <span id="cooldownVal">1500</span></label>
+      <input id="cooldownSlider" type="range" min="500" max="3000" step="250" value="1500" />
+
+      <div class="row" style="justify-content:space-between; margin-top:14px;">
+        <strong>Diagnostic HUD (Raw Live Telemetry)</strong>
+        <label style="margin:0; display:flex; align-items:center; gap:6px; font-size:12px;">
+          <input id="diagHudCheck" type="checkbox" checked /> Show Diagnostic HUD
+        </label>
+      </div>
+      <pre id="diagHudOut" style="margin-bottom:10px; max-height:260px;">Mode: — | Capture: 0 f (0 ms)
+Detected Hands: Left[GREEN]=— | Right[AMBER]=—
+Association (slice 0f): L[pose=0, fb=0], R[pose=0, fb=0]
+Top-3: —
+Margin: — | Gate: —
+Elbows valid: — | Hands valid (slice): —
+Mean wrist speed: — sh/s | Max wrist span: — sh</pre>
+
+      <div class="row" style="justify-content:space-between; margin-top:14px;">
+        <strong>Recognized Sign History</strong>
+        <button id="clearHistBtn">Clear</button>
+      </div>
+      <pre id="historyOut">No signs recognized yet.</pre>
+    </div>
+  </div>
+
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>
+

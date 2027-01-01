@@ -12,6 +12,8 @@ class SignTalkPreferences extends ChangeNotifier {
   static const _keyTextSize = 'st_text_size';
   static const _keySpeechLocale = 'st_speech_locale';
   static const _keySpeechLanguageLabel = 'st_speech_language_label';
+  static const _keySharePresence = 'st_share_presence';
+  static const _keyAllowUnknownCallers = 'st_allow_unknown_callers';
 
   static SignTalkPreferences? _instance;
   static SignTalkPreferences get instance => _instance ??= SignTalkPreferences._();
@@ -25,6 +27,8 @@ class SignTalkPreferences extends ChangeNotifier {
   String textSize = 'Medium';
   String speechLocale = 'en_US';
   String speechLanguageLabel = 'English (US)';
+  bool sharePresence = true;
+  bool allowUnknownCallers = false;
 
   double get textScaleFactor => switch (textSize) {
         'Small' => 0.9,
@@ -44,6 +48,8 @@ class SignTalkPreferences extends ChangeNotifier {
       textSize = _prefs!.getString(_keyTextSize) ?? 'Medium';
       speechLocale = _prefs!.getString(_keySpeechLocale) ?? 'en_US';
       speechLanguageLabel = _prefs!.getString(_keySpeechLanguageLabel) ?? 'English (US)';
+      sharePresence = _prefs!.getBool(_keySharePresence) ?? true;
+      allowUnknownCallers = _prefs!.getBool(_keyAllowUnknownCallers) ?? false;
     } catch (e) {
       _loadError = 'Settings could not be loaded; using defaults. ($e)';
       if (kDebugMode) debugPrint(_loadError);
@@ -88,6 +94,16 @@ class SignTalkPreferences extends ChangeNotifier {
       await p.setString(_keySpeechLanguageLabel, label);
       return p.setString(_keySpeechLocale, locale);
     });
+  }
+
+  Future<void> setSharePresence(bool value) async {
+    sharePresence = value;
+    await _persist((p) => p.setBool(_keySharePresence, value));
+  }
+
+  Future<void> setAllowUnknownCallers(bool value) async {
+    allowUnknownCallers = value;
+    await _persist((p) => p.setBool(_keyAllowUnknownCallers, value));
   }
 
   void triggerHapticIfEnabled() {

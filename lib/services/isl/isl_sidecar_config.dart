@@ -4,7 +4,7 @@ abstract final class IslSidecarConfig {
   /// Empty disables the sidecar adapter (falls back to disconnected stub).
   static const baseUrl = String.fromEnvironment(
     'ISL_SIDECAR_URL',
-    defaultValue: 'http://127.0.0.1:8766',
+    defaultValue: '',
   );
 
   static bool get enabled => baseUrl.trim().isNotEmpty;

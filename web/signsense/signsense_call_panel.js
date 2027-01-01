@@ -128,6 +128,13 @@
       lastReceivedKey = '';
       return;
     }
+    if (msg.type === 'call_ended' || msg.type === 'call_cancelled') {
+      lastReceivedSeq = -1;
+      lastReceivedKey = '';
+      disableIsl();
+      disableRemoteIsl();
+      return;
+    }
     if (msg.type === 'isl_caption') {
       const from = msg.participantId || msg.from;
       if (from && activeParticipantId && from === activeParticipantId) return;

@@ -18,6 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const server = require('../server');
+const { signTestFirebaseToken, installTestVerifier } = require('../test/token-helper');
 
 const COLLAGE_PATH = path.resolve(
   __dirname,
@@ -35,6 +36,7 @@ async function waitFor(fn, label, timeoutMs = 45000) {
 }
 
 async function run() {
+  const restoreVerifier = installTestVerifier(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -144,7 +146,7 @@ async function run() {
       // and mounts real RTCVideoRenderer-<id> video elements + a real WebSocket room connection.
       await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
       await page.evaluate(
-        async ({ wsUrl, roomId: rId, participantId: pId }) => {
+        async ({ wsUrl, roomId: rId, participantId: pId, authToken }) => {
           // Clear Flutter canvas if loading so harness UI is unobstructed
           document.querySelectorAll('video').forEach((v) => v.remove());
           const makeSyntheticStream = () => {
@@ -189,9 +191,18 @@ async function run() {
             ws.addEventListener('open', resolve, { once: true });
             ws.addEventListener('error', reject, { once: true });
           });
+          ws.send(JSON.stringify({ type: 'auth', token: authToken }));
+          await new Promise((resolve, reject) => {
+            const onMsg = (ev) => {
+              const m = JSON.parse(ev.data);
+              if (m.type === 'authenticated') { ws.removeEventListener('message', onMsg); resolve(); }
+              else if (m.type === 'error') { ws.removeEventListener('message', onMsg); reject(new Error(m.message)); }
+            };
+            ws.addEventListener('message', onMsg);
+          });
           ws.send(JSON.stringify({ type: 'join', room: rId, participantId: pId }));
         },
-        { wsUrl: `ws://127.0.0.1:${port}`, roomId, participantId },
+        { wsUrl: `ws://127.0.0.1:${port}`, roomId, participantId, authToken: signTestFirebaseToken(`uid-${participantId}`) },
       );
 
       await waitFor(
@@ -311,6 +322,7 @@ async function run() {
     await pageB.close();
   } finally {
     await browser.close();
+    restoreVerifier();
     server.close();
     server.closeAllConnections?.();
   }

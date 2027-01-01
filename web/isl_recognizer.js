@@ -88,6 +88,8 @@ function resolvePreviewVideo(channelKey, preferredId) {
   if (isValidPreferredId(preferredId)) {
     const el = document.getElementById(preferredId);
     if (el && el.tagName === 'VIDEO' && el !== otherEl) return el;
+    // Wait cleanly for Flutter Web HtmlElementView to mount the requested element ID.
+    return null;
   }
 
   const rtcVideos = [...document.querySelectorAll('video[id^="video_RTCVideoRenderer-"]')].filter(
@@ -95,11 +97,6 @@ function resolvePreviewVideo(channelKey, preferredId) {
   );
 
   if (channelKey === 'remote') {
-    const allRtc = [...document.querySelectorAll('video[id^="video_RTCVideoRenderer-"]')];
-    if (allRtc.length >= 2) {
-      const first = allRtc[0];
-      if (first !== otherEl) return first;
-    }
     return rtcVideos.length > 0 ? rtcVideos[0] : null;
   }
 

@@ -467,6 +467,8 @@ export class SignSenceEngine {
     if (isValidId) {
       const el = document.getElementById(preferredId);
       if (el && el.tagName === 'VIDEO' && el !== otherEl) return el;
+      // Wait cleanly for Flutter Web HtmlElementView to mount the requested element ID.
+      return null;
     }
 
     const rtcVideos = [...document.querySelectorAll('video[id^="video_RTCVideoRenderer-"]')].filter(

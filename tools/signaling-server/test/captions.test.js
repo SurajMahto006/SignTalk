@@ -3,8 +3,10 @@ const assert = require('node:assert/strict');
 const { once, EventEmitter } = require('node:events');
 const WebSocket = require('ws');
 const server = require('../server');
+const { signTestFirebaseToken, installTestVerifier } = require('./token-helper');
 
 test('two callers share interim and final captions without forwarding audio', {timeout: 5000}, async t => {
+  const restoreVerifier = installTestVerifier(server);
   const providers = [];
   server.connectGemini = (url, options) => {
     assert.equal(new URL(url).search, '');
@@ -28,6 +30,7 @@ test('two callers share interim and final captions without forwarding audio', {t
   const clients = [];
   t.after(() => {
     for (const client of clients) client.terminate();
+    restoreVerifier();
     server.close();
   });
   async function join(id) {
@@ -40,6 +43,8 @@ test('two callers share interim and final captions without forwarding audio', {t
       client.messages.push(JSON.parse(raw));
     });
     client.post = msg => client.send(JSON.stringify(msg));
+    client.post({type:'auth', token: signTestFirebaseToken(`uid-${id}`)});
+    await once(client, 'message');
     client.post({type:'join', room:'demo', participantId:id});
     await once(client,'message');
     return client;

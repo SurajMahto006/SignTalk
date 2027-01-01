@@ -3,14 +3,41 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const WebSocket = require('ws');
 const server = require('../server');
+const { signTestFirebaseToken, installTestVerifier } = require('./token-helper');
+
+test('isl_caption rejects unauthenticated senders', { timeout: 5000 }, async (t) => {
+  const restoreVerifier = installTestVerifier(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = 'ws://127.0.0.1:' + server.address().port;
+  t.after(() => {
+    restoreVerifier();
+    server.close();
+  });
+
+  const ws = new WebSocket(url, { origin: 'http://localhost:8765' });
+  await once(ws, 'open');
+  const [reply] = await Promise.all([
+    once(ws, 'message'),
+    Promise.resolve().then(() =>
+      ws.send(JSON.stringify({ type: 'isl_caption', text: 'SPOOF', isFinal: true })),
+    ),
+  ]);
+  const parsed = JSON.parse(reply[0].toString());
+  assert.equal(parsed.type, 'error');
+  assert.match(parsed.message, /auth/i);
+  ws.terminate();
+});
 
 test('isl_caption relays full SignSence payload scoped to room, deduplicates, orders, rejects empty', { timeout: 5000 }, async (t) => {
+  const restoreVerifier = installTestVerifier(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const url = 'ws://127.0.0.1:' + server.address().port;
   const sockets = [];
   t.after(() => {
     for (const s of sockets) s.terminate();
+    restoreVerifier();
     server.close();
   });
 
@@ -20,6 +47,8 @@ test('isl_caption relays full SignSence payload scoped to room, deduplicates, or
     await once(ws, 'open');
     const msgs = [];
     ws.on('message', (raw) => msgs.push(JSON.parse(raw.toString())));
+    ws.send(JSON.stringify({ type: 'auth', token: signTestFirebaseToken(`uid-${participantId}`) }));
+    await once(ws, 'message');
     ws.send(JSON.stringify({ type: 'join', room, participantId }));
     await once(ws, 'message');
     return { ws, msgs };
@@ -30,7 +59,6 @@ test('isl_caption relays full SignSence payload scoped to room, deduplicates, or
   const c = await join('other-room', 'participant-C');
   await new Promise((r) => setTimeout(r, 50));
 
-  // Clear join/peer_joined messages
   a.msgs.length = 0;
   b.msgs.length = 0;
   c.msgs.length = 0;
@@ -38,7 +66,7 @@ test('isl_caption relays full SignSence payload scoped to room, deduplicates, or
   // 1. Empty caption must be rejected
   a.ws.send(JSON.stringify({ type: 'isl_caption', text: '   ', word: '', sentence: '' }));
 
-  // 2. Partial prediction
+  // 2. Partial prediction (attempts to spoof roomId and participantId)
   a.ws.send(JSON.stringify({
     type: 'isl_caption',
     roomId: 'spoofed-room',
@@ -95,7 +123,7 @@ test('isl_caption relays full SignSence payload scoped to room, deduplicates, or
   // Separate room C receives NOTHING
   assert.equal(c.msgs.filter((m) => m.type === 'isl_caption').length, 0);
 
-  // Receiver B receives exactly 3 messages in order: partial HELLO, final HELLO (seq 1), final THANK YOU (seq 2)
+  // Receiver B receives exactly 3 messages in order with authoritative sender & room
   const rx = b.msgs.filter((m) => m.type === 'isl_caption');
   assert.equal(rx.length, 3);
   assert.equal(rx[0].roomId, 'room-123');

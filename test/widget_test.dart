@@ -18,16 +18,22 @@ void main() {
     // 1. Initial auth screen is loaded
     expect(find.text('SignTalk'), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);
-    expect(find.text('Register'), findsOneWidget);
+    expect(find.text('Create an account'), findsOneWidget);
 
     // 2. Auto-fill demo account and authenticate
-    await tester.tap(find.text('Fill Demo Account (@demo_user)'));
+    final demoBtn = find.text('Fill Demo Account (@demo_user)');
+    await tester.ensureVisible(demoBtn);
+    await tester.tap(demoBtn);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Sign in'));
+    final signInBtn = find.text('Sign In');
+    await tester.ensureVisible(signInBtn);
+    await tester.tap(signInBtn);
     await tester.pumpAndSettle();
 
     // 3. User is authenticated and enters main shell
-    expect(find.text('Communication,\nwithout barriers.'), findsOneWidget);
+    expect(find.text('Hello, Demo!'), findsOneWidget);
+    expect(find.text('Start a Conversation'), findsOneWidget);
+    expect(find.text('Find by Username'), findsOneWidget);
   });
 }

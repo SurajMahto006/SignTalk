@@ -855,7 +855,7 @@ class _ControlRow extends StatelessWidget {
             onPressed: onPause,
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
         Expanded(
           child: _SecondaryControlButton(
             icon: Icons.delete_outline,
@@ -863,10 +863,12 @@ class _ControlRow extends StatelessWidget {
             onPressed: onClear,
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
         Expanded(
           child: _SecondaryControlButton(
-            icon: isSpeaking ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+            icon: isSpeaking
+                ? Icons.volume_off_outlined
+                : Icons.volume_up_outlined,
             label: isSpeaking ? 'Stop' : 'Speak',
             iconColor: SignTalkColors.primaryBlue,
             onPressed: isSpeaking ? onStopSpeak : onSpeak,

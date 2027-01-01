@@ -8,7 +8,11 @@ globalThis.createGeminiSpeech = (notify) => {
     socket?.close(); socket = null;
   };
   return {
-    async start(url) {
+    async start(url, token) {
+      if (!token || !String(token).trim()) {
+        notify('network', 'Sign in with a verified account for Gemini captions.');
+        return;
+      }
       alive = true;
       try {
         const ws = socket = new WebSocket(url);
@@ -62,6 +66,7 @@ globalThis.createGeminiSpeech = (notify) => {
           }
         };
         ws.onclose = () => { if (alive) { stop(); notify('network', 'Speech server disconnected.'); } };
+        ws.send(JSON.stringify({type:'auth', token: String(token).trim()}));
         ws.send(JSON.stringify({type:'transcription_start', id:1}));
       } catch (_) { if (alive) { stop(); notify('network', 'Speech server unavailable.'); } }
     }, stop

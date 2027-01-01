@@ -27,7 +27,7 @@ void main() {
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Sign in'));
+      await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
 
       // 1. Verify Home screen buttons
@@ -37,7 +37,7 @@ void main() {
       expect(find.text('Start a Conversation'), findsOneWidget);
 
       // 2. Tap profile button on Home -> navigates to Settings
-      final profileBtn = find.byType(InkWell).first;
+      final profileBtn = find.text('DU');
       await tester.tap(profileBtn);
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsWidgets);
