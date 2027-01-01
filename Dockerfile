@@ -7,5 +7,6 @@ COPY build/web ./public
 ENV STATIC_DIR=/app/public
 ENV SIGNALING_HOST=0.0.0.0
 ENV PORT=8080
+ENV NODE_OPTIONS=--max-old-space-size=384
 EXPOSE 8080
 CMD ["node", "server.js"]

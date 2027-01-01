@@ -27,7 +27,7 @@ void main() {
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Sign in'));
+      await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
 
       // 1. Verify Home screen buttons

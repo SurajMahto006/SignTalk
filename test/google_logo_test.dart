@@ -29,7 +29,15 @@ void main() {
     // The Google button must not use the old plain "G" text glyph.
     expect(find.text('G'), findsNothing);
 
-    await tester.tap(find.text('Register'));
+    await tester.tap(find.text('Create an account'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextFormField).at(0), 'Aarav Sharma');
+    await tester.enterText(find.byType(TextFormField).at(1), 'aarav_isl');
+    await tester.enterText(find.byType(TextFormField).at(2), 'aarav@domain.com');
+    await tester.enterText(find.byType(TextFormField).at(3), 'SignTalk@123');
+    await tester.enterText(find.byType(TextFormField).at(4), 'SignTalk@123');
+    await tester.tap(find.text('Continue to Profile'));
     await tester.pumpAndSettle();
 
     expect(find.byType(GoogleLogo), findsOneWidget);

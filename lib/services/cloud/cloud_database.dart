@@ -104,6 +104,13 @@ class CloudDatabase extends ChangeNotifier {
     }
     final cleaned = userId.trim().toLowerCase();
     final inbox = email.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(cleaned)) {
+      return const CloudSignIn(
+        success: false,
+        message:
+            'User ID must be 3 to 32 characters (letters, numbers, underscores, and dots).',
+      );
+    }
     if (!inbox.contains('@') || !inbox.contains('.')) {
       return const CloudSignIn(
         success: false,
@@ -336,18 +343,26 @@ class CloudDatabase extends ChangeNotifier {
       );
     }
     try {
+      _phoneConfirmation = null;
       _phoneConfirmation = await FirebaseAuth.instance.signInWithPhoneNumber(
         number,
       );
       return CloudSignIn(success: true, message: 'Code sent to $number.');
     } on FirebaseAuthException catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Phone OTP error (${error.code}): ${error.message}');
+      }
       return _failedSignIn(error, userId: number, emailAccount: false);
     } catch (error) {
       lastError = error.toString();
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Phone OTP send failed: $error');
+      }
       notifyListeners();
       return const CloudSignIn(
         success: false,
-        message: 'Could not send the text message. Try again.',
+        message:
+            'Could not send the SMS code. Check reCAPTCHA, network access, and Firebase Phone Auth setup.',
       );
     }
   }
@@ -411,11 +426,11 @@ class CloudDatabase extends ChangeNotifier {
       );
     }
     final cleaned = userId.trim().toLowerCase();
-    if (!RegExp(r'^[a-z0-9_.]{3,}$').hasMatch(cleaned)) {
+    if (!RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(cleaned)) {
       return const CloudSignIn(
         success: false,
         message:
-            'User ID can only contain letters, numbers, underscores (_), and dots (.).',
+            'User ID must be 3 to 32 characters (letters, numbers, underscores (_), and dots (.)).',
       );
     }
     final trimmedName = name.trim();
@@ -426,9 +441,21 @@ class CloudDatabase extends ChangeNotifier {
       );
     }
     try {
-      final taken = await _handleDoc(cleaned).get();
-      final owner = taken.data()?['uid'] as String?;
-      if (taken.exists && owner != signedIn.uid) {
+      var handleAvailable = true;
+      try {
+        final taken = await _handleDoc(cleaned).get();
+        final owner = taken.data()?['uid'] as String?;
+        if (taken.exists && owner != signedIn.uid) {
+          handleAvailable = false;
+        }
+      } on FirebaseException catch (error) {
+        if (error.code == 'permission-denied') {
+          handleAvailable = false;
+        } else {
+          rethrow;
+        }
+      }
+      if (!handleAvailable) {
         return CloudSignIn(
           success: false,
           message:
@@ -452,6 +479,20 @@ class CloudDatabase extends ChangeNotifier {
       await _saveUserDoc(cleaned, profile);
       notifyListeners();
       return CloudSignIn(success: true, user: _accountFromMap(cleaned, profile));
+    } on FirebaseException catch (error) {
+      lastError = error.toString();
+      notifyListeners();
+      if (error.code == 'permission-denied') {
+        return CloudSignIn(
+          success: false,
+          message:
+              'User ID "@$cleaned" is already taken. Please choose another one.',
+        );
+      }
+      return const CloudSignIn(
+        success: false,
+        message: 'Could not save this profile. Try again.',
+      );
     } catch (error) {
       lastError = error.toString();
       notifyListeners();
@@ -485,15 +526,29 @@ class CloudDatabase extends ChangeNotifier {
           message: 'Google did not share an email for this account.',
         );
       }
-      var handle = email
+      var baseHandle = email
           .split('@')
           .first
           .replaceAll(RegExp(r'[^a-z0-9_.]'), '');
-      if (handle.length < 3) handle = 'user$handle';
-      var suffix = 0;
-      while ((await _handleDoc(handle).get()).exists) {
-        suffix += 1;
-        handle = '${email.split('@').first.replaceAll(RegExp(r'[^a-z0-9_.]'), '')}$suffix';
+      if (baseHandle.length < 3) baseHandle = 'user$baseHandle';
+      if (baseHandle.length > 26) baseHandle = baseHandle.substring(0, 26);
+      var handle = baseHandle;
+      final uid = googleUser?.uid;
+      for (var suffix = 0; suffix < 50; suffix += 1) {
+        handle = suffix == 0 ? baseHandle : '$baseHandle$suffix';
+        try {
+          final existingHandle = await _handleDoc(handle).get();
+          final owner = existingHandle.data()?['uid'] as String?;
+          if (!existingHandle.exists || owner == uid) {
+            break;
+          }
+        } on FirebaseException catch (error) {
+          // /handles/{handle} denies reads when owned by another UID.
+          if (error.code == 'permission-denied') {
+            continue;
+          }
+          rethrow;
+        }
       }
       final name = (googleUser?.displayName ?? handle).trim();
       return await saveSignedInProfile(
@@ -575,19 +630,22 @@ class CloudDatabase extends ChangeNotifier {
   }
 
   bool _cloudUnavailable(String code) {
-    return code.contains('api-key') ||
-        code == 'app-not-authorized' ||
-        code == 'unauthorized-domain' ||
-        code == 'network-request-failed';
+    return code.contains('api-key') || code == 'app-not-authorized';
   }
 
   String _operationNotAllowed(FirebaseAuthException error) {
     final detail = (error.message ?? '').toLowerCase();
     if (detail.contains('region')) {
-      return 'Text messages are not allowed for this country yet. Use email sign-in for now.';
+      return 'SMS delivery is blocked for this country in Firebase Authentication -> Settings -> SMS region policy.';
+    }
+    if (detail.contains('billing') || detail.contains('blaze')) {
+      return 'Firebase Phone SMS requires a linked Blaze billing plan in Firebase Console.';
     }
     if (detail.contains('google')) {
-      return 'Google sign-in is turned off in Firebase Authentication.';
+      return 'Google sign-in is disabled in Firebase Console -> Authentication -> Sign-in method.';
+    }
+    if (detail.contains('phone') || detail.contains('sms')) {
+      return 'Phone OTP sign-in is disabled in Firebase Console -> Authentication -> Sign-in method.';
     }
     return 'This sign-in method is turned off in Firebase Authentication.';
   }
@@ -599,7 +657,7 @@ class CloudDatabase extends ChangeNotifier {
   }) {
     final code = error.code;
     if (code.contains('api-key') || code == 'app-not-authorized') {
-      return 'Online accounts are not available right now. This account stays on this phone.';
+      return 'Firebase configuration could not authorize this app ($code). Check your Firebase keys.';
     }
     return switch (code) {
       'email-already-in-use' =>
@@ -611,26 +669,37 @@ class CloudDatabase extends ChangeNotifier {
         emailAccount
             ? 'That email and password do not match. Try again, or tap Forgot password.'
             : 'That User ID and password do not match. Try again, or create an account.',
+      'user-disabled' => 'This account has been disabled.',
       'invalid-phone-number' || 'missing-phone-number' =>
         'That phone number is not valid. Include the country code, such as +91.',
       'invalid-verification-code' || 'invalid-verification-id' =>
-        'That code is not correct. Check the text message and try again.',
+        'That verification code is incorrect. Check the SMS and try again.',
       'session-expired' || 'code-expired' =>
-        'That code expired. Send a new one.',
-      'captcha-check-failed' =>
-        'The security check failed. Send the code again.',
-      'quota-exceeded' => 'Too many text messages were sent. Try again later.',
+        'That verification code expired. Tap Resend OTP for a new code.',
+      'captcha-check-failed' ||
+      'invalid-app-credential' ||
+      'missing-app-credential' ||
+      'app-verification-failed' ||
+      'recaptcha-not-enabled' ||
+      'missing-recaptcha-token' =>
+        'reCAPTCHA verification failed ($code). Allow Google reCAPTCHA cookies and check Firebase Authorized Domains / Phone Auth billing.',
+      'quota-exceeded' => 'SMS quota exceeded for now. Please try again later.',
       'operation-not-allowed' => _operationNotAllowed(error),
       'unauthorized-domain' =>
-        'This website is not on the Firebase authorized domains list yet.',
+        'This domain is not in Firebase Authorized Domains yet. Add this hostname in Firebase Console -> Authentication -> Settings -> Authorized domains.',
       'network-request-failed' =>
-        'Check your internet connection and try again.',
+        'Network error reaching Firebase. Check your internet connection and try again.',
       'too-many-requests' =>
-        'Too many tries. Wait a minute and try again.',
+        'Too many attempts. Wait a minute and try again.',
       'weak-password' => 'Use a password of at least 6 characters.',
+      'popup-blocked' =>
+        'Google sign-in popup was blocked by the browser. Allow popups for this site and try again.',
       'popup-closed-by-user' || 'cancelled-popup-request' =>
-        'Google sign-in was closed before it finished.',
-      _ => 'Could not sign in just now. Try again.',
+        'Google sign-in was closed before finishing.',
+      'account-exists-with-different-credential' =>
+        'An account already exists with this email using a different sign-in method.',
+      'requires-recent-login' => 'Please sign in again before completing this change.',
+      _ => 'Authentication failed ($code). Try again.',
     };
   }
 

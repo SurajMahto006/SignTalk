@@ -25,7 +25,7 @@ void main() {
       // Sign in with demo account
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign in'));
+      await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
 
       // 1. Verify Quick Action "Contacts" is visible on Home
