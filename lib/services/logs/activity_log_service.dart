@@ -105,13 +105,16 @@ class ActivityLogService extends ChangeNotifier {
     required String ownerId,
     required String contactName,
     required String roomId,
+    String outcome = 'Completed',
+    bool audioOnly = false,
   }) {
+    final kindLabel = audioOnly ? 'Audio call' : 'Video call';
     return _add(
       ActivityLogEntry(
         type: ActivityLogType.call,
         ownerId: ownerId.trim().toLowerCase(),
         contactName: contactName,
-        title: 'Video call',
+        title: '$kindLabel • $outcome',
         preview: 'Room: $roomId',
         createdAt: DateTime.now(),
       ),

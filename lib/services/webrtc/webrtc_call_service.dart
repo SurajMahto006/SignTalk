@@ -74,6 +74,7 @@ class WebRtcCallService extends ChangeNotifier {
   String? mediaAccessDetail;
   bool micEnabled = true;
   bool cameraEnabled = true;
+  bool cameraFacingFront = true;
   bool remoteCameraEnabled = true;
   bool remoteMicMuted = false;
   int peersInRoom = 0;
@@ -86,6 +87,11 @@ class WebRtcCallService extends ChangeNotifier {
   String lastIceConnectionState = 'new';
   String lastPeerConnectionState = 'new';
   int remoteTracksReceived = 0;
+  String? qualityBadge;
+  int? lastRttMs;
+  bool remoteVideoStalled = false;
+  int _prevVideoBytes = 0;
+  int _prevVideoFrames = 0;
 
   final StreamController<GestureCaptionMessage> _gestureCaptionController =
       StreamController<GestureCaptionMessage>.broadcast();
@@ -814,13 +820,16 @@ class WebRtcCallService extends ChangeNotifier {
   void _scheduleInboundStatsCheck() {
     _statsTimer?.cancel();
     final session = _signalingGeneration;
-    _statsTimer = Timer(const Duration(seconds: 2), () {
+    _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (session != _signalingGeneration ||
           connectionState == CallConnectionState.ended) {
+        _statsTimer?.cancel();
         return;
       }
       unawaited(_logInboundStats(prefix: 'stats'));
-      unawaited(_nudgeRemotePlayback('stats check'));
+      if (_prevVideoFrames == 0) {
+        unawaited(_nudgeRemotePlayback('stats check'));
+      }
     });
   }
 
@@ -829,25 +838,78 @@ class WebRtcCallService extends ChangeNotifier {
     if (pc == null) return;
     try {
       final reports = await pc.getStats();
+      String? localCandId;
+      String? pairState;
+      int? rttMs;
+      final candTypes = <String, String>{};
+      int? videoBytes;
+      int? videoFrames;
+
       for (final report in reports) {
-        if (report.type == 'inbound-rtp') {
+        if (report.type == 'local-candidate') {
+          candTypes[report.id] = report.values['candidateType']?.toString() ?? '';
+        } else if (report.type == 'inbound-rtp') {
           final kind = report.values['kind'] ?? report.values['mediaType'] ?? '?';
-          final bytes = report.values['bytesReceived'] ?? 0;
-          final frames = report.values['framesDecoded'];
+          final bytes = (report.values['bytesReceived'] as num?)?.toInt() ?? 0;
+          final frames = (report.values['framesDecoded'] as num?)?.toInt();
           final lost = report.values['packetsLost'] ?? 0;
-          _logMedia(
-            '[$prefix] inbound $kind bytes=$bytes'
-            '${frames != null ? ' framesDecoded=$frames' : ''} lost=$lost',
-          );
+          if (kind == 'video') {
+            videoBytes = bytes;
+            videoFrames = frames ?? 0;
+          }
+          if (prefix != 'stats' || (bytes > 0 && _prevVideoFrames == 0)) {
+            _logMedia(
+              '[$prefix] inbound $kind bytes=$bytes'
+              '${frames != null ? ' framesDecoded=$frames' : ''} lost=$lost',
+            );
+          }
         } else if (report.type == 'candidate-pair' &&
             report.values['nominated'] == true) {
-          _logMedia(
-            '[$prefix] nominated pair state=${report.values['state']} '
-            'bytesSent=${report.values['bytesSent'] ?? 0} '
-            'bytesRecv=${report.values['bytesReceived'] ?? 0}',
-          );
+          pairState = report.values['state']?.toString();
+          localCandId = report.values['localCandidateId']?.toString();
+          final rttSec = report.values['currentRoundTripTime'];
+          if (rttSec is num) rttMs = (rttSec * 1000).round();
+          if (prefix != 'stats') {
+            _logMedia(
+              '[$prefix] nominated pair state=$pairState '
+              'bytesSent=${report.values['bytesSent'] ?? 0} '
+              'bytesRecv=${report.values['bytesReceived'] ?? 0}',
+            );
+          }
         }
       }
+
+      var changed = false;
+      final localType = localCandId != null ? candTypes[localCandId] : null;
+      final pathLabel = localType == 'relay'
+          ? 'Relay'
+          : (localType != null && localType.isNotEmpty ? 'Direct' : null);
+      if (rttMs != lastRttMs) {
+        lastRttMs = rttMs;
+        changed = true;
+      }
+      if (videoBytes != null && videoFrames != null) {
+        final stalled = videoBytes > _prevVideoBytes &&
+            _prevVideoBytes > 0 &&
+            videoFrames == _prevVideoFrames &&
+            remoteCameraEnabled;
+        _prevVideoBytes = videoBytes;
+        _prevVideoFrames = videoFrames;
+        if (stalled != remoteVideoStalled) {
+          remoteVideoStalled = stalled;
+          changed = true;
+        }
+      }
+      final nextBadge = remoteVideoStalled
+          ? 'Low video'
+          : (pathLabel != null
+                ? (rttMs != null ? '$pathLabel • ${rttMs}ms' : pathLabel)
+                : null);
+      if (nextBadge != qualityBadge) {
+        qualityBadge = nextBadge;
+        changed = true;
+      }
+      if (changed) notifyListeners();
     } catch (e) {
       _logMedia('[$prefix] getStats error: $e');
     }
@@ -1372,6 +1434,53 @@ class WebRtcCallService extends ChangeNotifier {
     }
   }
 
+  /// Switches between front and back cameras cleanly when camera is active.
+  Future<void> switchCamera() async {
+    if (_localStream == null || !cameraEnabled || !hasLocalVideo) return;
+    final nextFront = !cameraFacingFront;
+    try {
+      if (!kIsWeb && _localStream!.getVideoTracks().isNotEmpty) {
+        await Helper.switchCamera(_localStream!.getVideoTracks().first);
+        cameraFacingFront = nextFront;
+        notifyListeners();
+        return;
+      }
+      final oldTracks = List<MediaStreamTrack>.from(_localStream!.getVideoTracks());
+      for (final track in oldTracks) {
+        try {
+          await _localStream!.removeTrack(track);
+        } catch (_) {}
+        try {
+          track.enabled = false;
+          await track.stop();
+        } catch (_) {}
+      }
+      final camStream = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': {
+          'facingMode': nextFront ? 'user' : 'environment',
+          'width': {'ideal': 640},
+          'height': {'ideal': 480},
+        },
+      });
+      _extraLocalStreams.add(camStream);
+      final newTrack = camStream.getVideoTracks().firstOrNull;
+      if (newTrack == null) throw StateError('Selected camera unavailable');
+      newTrack.enabled = true;
+      await _localStream!.addTrack(newTrack);
+      if (_videoSender != null) {
+        await _videoSender!.replaceTrack(newTrack);
+      }
+      cameraFacingFront = nextFront;
+      if (_renderersReady) localRenderer.srcObject = _localStream;
+      notifyListeners();
+    } catch (e) {
+      _logMedia('switchCamera failed: $e');
+      statusMessage = 'Could not switch camera on this device.';
+      notifyListeners();
+    }
+  }
+
   void _failSignaling(String message) {
     errorMessage = message;
     connectionState = CallConnectionState.failed;
@@ -1462,8 +1571,14 @@ class WebRtcCallService extends ChangeNotifier {
     hasLocalVideo = false;
     micEnabled = true;
     cameraEnabled = true;
+    cameraFacingFront = true;
     remoteCameraEnabled = true;
     remoteMicMuted = false;
+    qualityBadge = null;
+    lastRttMs = null;
+    remoteVideoStalled = false;
+    _prevVideoBytes = 0;
+    _prevVideoFrames = 0;
     hasRemoteAudio = false;
     hasRemoteVideo = false;
     remoteTracksReceived = 0;

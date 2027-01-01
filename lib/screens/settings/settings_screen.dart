@@ -191,6 +191,31 @@ class SettingsScreen extends StatelessWidget {
               subtitle: 'Your privacy, help and app information',
               icon: Icons.verified_user_outlined,
               children: [
+                _SwitchRow(
+                  icon: Icons.visibility_outlined,
+                  label: 'Share Online & Last Seen',
+                  subtitle: 'Show when you are active to connected contacts',
+                  value: prefs.sharePresence,
+                  onChanged: (v) async {
+                    await prefs.setSharePresence(v);
+                    final uid = user?.userId;
+                    if (uid != null &&
+                        uid.isNotEmpty &&
+                        uid != AuthService.demoUserId) {
+                      await CloudDatabase.instance.updatePresence(
+                        userId: uid,
+                        online: v,
+                      );
+                    }
+                  },
+                ),
+                _SwitchRow(
+                  icon: Icons.verified_user_outlined,
+                  label: 'Contacts-Only Calls',
+                  subtitle: 'Block incoming call popups from non-contacts',
+                  value: !prefs.allowUnknownCallers,
+                  onChanged: (v) => prefs.setAllowUnknownCallers(!v),
+                ),
                 _ChevronRow(
                   icon: Icons.privacy_tip_outlined,
                   label: 'Privacy Policy',
@@ -198,7 +223,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _showInfo(
                     context,
                     'Privacy Policy',
-                    'SignTalk stores your User ID, UI preferences, contacts, and conversation history locally in browser storage, and syncs them with Firebase Firestore when you sign in online. Speech recognition and optional Gemini live captions send microphone audio to Google/browser transcription services only while active.',
+                    'SignTalk authenticates accounts with Firebase Auth and stores accepted contacts and chat messages in Firestore (protected by transport HTTPS and Firestore security rules; chat is not app-level E2EE). WebRTC audio and video travel encrypted between peers (or via TURN relay when needed). ISL gesture recognition runs locally in the browser without storing camera frames. Unpaid Gemini live captions are disabled by default on private calls.',
                   ),
                 ),
                 _ChevronRow(

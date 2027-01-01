@@ -75,6 +75,18 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
     _incomingSub = _presence.incoming.listen((call) {
       if (!mounted) return;
+      final scope = SignTalkScope.of(context);
+      final prefs = SignTalkScope.preferencesOf(context);
+      if (!prefs.allowUnknownCallers &&
+          scope.contactsService?.isCloudBound == true &&
+          scope.contactsService?.isContact(call.fromUserId) != true) {
+        _presence.respond(
+          toUserId: call.fromUserId,
+          accepted: false,
+          roomId: call.roomId,
+        );
+        return;
+      }
       if (_videoCallOpen) {
         _presence.respond(
           toUserId: call.fromUserId,
@@ -302,6 +314,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       return;
     }
 
+    final onlineAllowed = SignTalkScope.preferencesOf(context).sharePresence;
     _presence.start(id);
     if (_syncedCloudUserId != id &&
         id != AuthService.demoUserId &&
@@ -312,12 +325,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           userId: user.userId,
           name: user.name,
           role: user.role,
-          online: true,
+          online: onlineAllowed,
         ),
       );
       _presenceHeartbeat?.cancel();
       _presenceHeartbeat = Timer.periodic(const Duration(seconds: 25), (_) {
-        unawaited(CloudDatabase.instance.updatePresence(userId: id, online: true));
+        final show = SignTalkScope.preferencesOf(context).sharePresence;
+        unawaited(CloudDatabase.instance.updatePresence(userId: id, online: show));
       });
       _contactsListened?.bindUser(
         user,
@@ -387,6 +401,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             outgoing: _outgoingCall,
             audioOnly: _audioOnlyCall,
             presence: _presence,
+            onSimultaneousIncoming: () {
+              if (!mounted) return;
+              setState(() => _videoCallOpen = false);
+            },
             onClose: () => setState(() => _videoCallOpen = false),
           )
         : _activeTool == 'contacts'

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/sign_talk_scope.dart';
+import '../../services/auth/auth_service.dart';
 import '../../services/logs/activity_log_service.dart';
 import '../../theme/sign_talk_colors.dart';
 
@@ -12,10 +13,14 @@ class LogsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final logs = SignTalkScope.of(context).activityLogs;
+    final ownerId =
+        SignTalkScope.authOf(context).currentUser?.userId ??
+        AuthService.demoUserId;
     return ListenableBuilder(
       listenable: logs,
       builder: (context, _) {
-        final contacts = _groupContacts(logs.entries);
+        final ownerEntries = logs.entriesFor(ownerId);
+        final contacts = _groupContacts(ownerEntries);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -50,8 +55,8 @@ class LogsScreen extends StatelessWidget {
                     ),
                   ),
                   _DeleteButton(
-                    enabled: logs.entries.isNotEmpty,
-                    onPressed: () => _confirmClear(context, logs),
+                    enabled: ownerEntries.isNotEmpty,
+                    onPressed: () => _confirmClear(context, logs, ownerId),
                   ),
                 ],
               ),
@@ -108,14 +113,15 @@ class LogsScreen extends StatelessWidget {
   Future<void> _confirmClear(
     BuildContext context,
     ActivityLogService logs,
+    String ownerId,
   ) async {
-    if (logs.entries.isEmpty) return;
+    if (logs.entriesFor(ownerId).isEmpty) return;
     final clear = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete activity history?'),
         content: const Text(
-          'This will permanently remove saved chat and video-call history from this device.',
+          'This will permanently remove saved chat and call history for this account on this device.',
         ),
         actions: [
           TextButton(
@@ -134,7 +140,7 @@ class LogsScreen extends StatelessWidget {
     );
     if (clear != true || !context.mounted) return;
     try {
-      await logs.clear();
+      await logs.clearOwner(ownerId);
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

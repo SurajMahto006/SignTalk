@@ -110,7 +110,27 @@ function serveStatic(req, res) {
   }
   const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
   const cache = path.extname(filePath).toLowerCase() === '.html' ? 'no-cache' : 'public, max-age=3600';
-  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cache });
+  const headers = {
+    'Content-Type': type,
+    'Cache-Control': cache,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',
+  };
+  if (path.extname(filePath).toLowerCase() === '.html') {
+    headers['Content-Security-Policy'] =
+      "default-src 'self'; " +
+      "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://apis.google.com https://www.gstatic.com; " +
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+      "font-src 'self' data: https://fonts.gstatic.com; " +
+      "img-src 'self' data: blob: https:; " +
+      "media-src 'self' blob: data:; " +
+      "connect-src 'self' ws: wss: https:; " +
+      "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; " +
+      "object-src 'none'; base-uri 'self'; frame-ancestors 'self';";
+  }
+  res.writeHead(200, headers);
   if (req.method === 'HEAD') {
     res.end();
     return true;

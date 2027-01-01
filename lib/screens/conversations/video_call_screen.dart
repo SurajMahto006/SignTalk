@@ -27,6 +27,7 @@ class VideoCallScreen extends StatefulWidget {
     required this.presence,
     required this.onClose,
     this.audioOnly = false,
+    this.onSimultaneousIncoming,
   });
 
   final String contactName;
@@ -36,6 +37,7 @@ class VideoCallScreen extends StatefulWidget {
   final CallPresence presence;
   final VoidCallback onClose;
   final bool audioOnly;
+  final VoidCallback? onSimultaneousIncoming;
 
   @override
   State<VideoCallScreen> createState() => _VideoCallScreenState();
@@ -151,6 +153,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         _ringingSub = null;
         await _answerSub?.cancel();
         _answerSub = null;
+        if (outcome.reason == 'simultaneous' &&
+            widget.onSimultaneousIncoming != null) {
+          widget.onSimultaneousIncoming!();
+          return;
+        }
         setState(() {
           _callNote = switch (outcome.reason) {
             'busy' => '${widget.contactName} is on another call.',
@@ -542,6 +549,14 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Future<void> _closeCall() async {
     if (_closing) return;
     _closing = true;
+    final hadConnected = _callElapsed > Duration.zero ||
+        _call.connectionState == CallConnectionState.connected;
+    final outcomeLabel = hadConnected
+        ? 'Completed (${_callElapsed.inMinutes.toString().padLeft(2, '0')}:${(_callElapsed.inSeconds % 60).toString().padLeft(2, '0')})'
+        : (_call.connectionState == CallConnectionState.failed
+              ? 'Failed'
+              : (_callNote ?? 'Cancelled'));
+
     if (widget.outgoing &&
         _call.connectionState == CallConnectionState.idle) {
       widget.presence.cancelCall(
@@ -553,13 +568,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     final scope = SignTalkScope.of(context);
     widget.onClose();
 
-    if (_call.isActive && !_callWasLogged) {
+    if (!_callWasLogged) {
       _callWasLogged = true;
       await scope.activityLogs.addCall(
         ownerId:
             scope.authService.currentUser?.userId ?? AuthService.demoUserId,
         contactName: widget.contactName,
         roomId: widget.roomId,
+        outcome: outcomeLabel,
+        audioOnly: widget.audioOnly,
       );
     }
     _call.removeListener(_syncGesturePipelineWithCall);
@@ -769,6 +786,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                   onDark: true,
                   onToggleMic: () => unawaited(_toggleMic()),
                   onToggleCamera: () => unawaited(_toggleCamera()),
+                  onFlipCamera:
+                      (_call.cameraEnabled && _call.hasLocalVideo)
+                      ? () => unawaited(_call.switchCamera())
+                      : null,
                   onEnd: () => unawaited(_closeCall()),
                 ),
               ],
@@ -789,39 +810,50 @@ class _OutgoingCallBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final initial = name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
-    return Column(
-      children: [
-        const Spacer(),
-        CircleAvatar(
-          radius: 54,
-          backgroundColor: SignTalkColors.primaryBlue,
-          child: Text(
-            initial,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 42,
-              fontWeight: FontWeight.w700,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - 32).clamp(0, double.infinity),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircleAvatar(
+                  radius: constraints.maxHeight < 340 ? 36 : 52,
+                  backgroundColor: SignTalkColors.primaryBlue,
+                  child: Text(
+                    initial,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: constraints.maxHeight < 340 ? 28 : 40,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  name,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 26,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  note,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70, fontSize: 15.5),
+                ),
+              ],
             ),
           ),
-        ),
-        const SizedBox(height: 20),
-        Text(
-          name,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 28,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          note,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white70, fontSize: 16),
-        ),
-        const Spacer(),
-      ],
+        );
+      },
     );
   }
 }
@@ -864,7 +896,7 @@ class _VideoCallTopBar extends StatelessWidget {
   }
 }
 
-class _CallVideoStack extends StatelessWidget {
+class _CallVideoStack extends StatefulWidget {
   const _CallVideoStack({
     required this.call,
     required this.mediaConnected,
@@ -880,189 +912,276 @@ class _CallVideoStack extends StatelessWidget {
   final String? remoteCaption;
 
   @override
+  State<_CallVideoStack> createState() => _CallVideoStackState();
+}
+
+class _CallVideoStackState extends State<_CallVideoStack> {
+  Offset? _pipOffset;
+
+  @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ColoredBox(
-          color: const Color(0xFF1C1C1E),
-          child: (call.remoteRenderer.srcObject != null &&
-                  call.remoteCameraEnabled)
-              ? RTCVideoView(
-                  call.remoteRenderer,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                )
-              : (showRemotePlaceholder
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            !call.remoteCameraEnabled
-                                ? 'Partner turned camera off'
-                                : (mediaConnected
-                                      ? 'Waiting for remote video…'
-                                      : 'Connecting…'),
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 13,
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      )
-                    : null),
-        ),
-        if (call.remoteMicMuted)
-          Positioned(
-            left: 10,
-            top: 10,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.mic_off, size: 14, color: Color(0xFFFCA5A5)),
-                    SizedBox(width: 5),
-                    Text(
-                      'Partner muted',
-                      style: TextStyle(color: Colors.white, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        if (call.connectionState == CallConnectionState.failed)
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.error_outline_rounded,
-                        color: Color(0xFFFCA5A5),
-                        size: 28,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        call.errorMessage ?? 'Video connection failed',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          )
-        else if (!mediaConnected)
-          Center(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                child: Text(
-                  call.statusMessage ?? 'Connecting remote video…',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        if (remoteCaption != null)
-          Positioned(
-            left: 8,
-            right: 8,
-            bottom: 8,
-            child: _GestureCaptionChip(
-              text: remoteCaption!,
-              tone: _CaptionTone.remote,
-            ),
-          ),
-        Positioned(
-          right: 10,
-          top: 10,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white24, width: 1.5),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x66000000),
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: SizedBox(
-                width: 92,
-                height: 124,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ColoredBox(
-                      color: Colors.black54,
-                      child: call.localRenderer.srcObject != null
-                          ? RTCVideoView(call.localRenderer, mirror: true)
-                          : const Center(
-                              child: Icon(
-                                Icons.videocam_off,
-                                color: Colors.white54,
-                                size: 26,
+    final call = widget.call;
+    final mediaConnected = widget.mediaConnected;
+    final showRemotePlaceholder = widget.showRemotePlaceholder;
+    final localCaption = widget.localCaption;
+    final remoteCaption = widget.remoteCaption;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const pipWidth = 92.0;
+        const pipHeight = 124.0;
+        final maxX = (constraints.maxWidth - pipWidth - 10).clamp(10.0, 2000.0);
+        final maxY = (constraints.maxHeight - pipHeight - 10).clamp(10.0, 2000.0);
+        final defaultPos = Offset(maxX, 10);
+        final pos = _pipOffset == null
+            ? defaultPos
+            : Offset(
+                _pipOffset!.dx.clamp(10.0, maxX),
+                _pipOffset!.dy.clamp(10.0, maxY),
+              );
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(
+              color: const Color(0xFF1C1C1E),
+              child: (call.remoteRenderer.srcObject != null &&
+                      call.remoteCameraEnabled)
+                  ? RTCVideoView(
+                      call.remoteRenderer,
+                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    )
+                  : (showRemotePlaceholder
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                !call.remoteCameraEnabled
+                                    ? 'Partner turned camera off'
+                                    : (mediaConnected
+                                          ? 'Waiting for remote video…'
+                                          : 'Connecting…'),
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 13,
+                                ),
+                                textAlign: TextAlign.center,
                               ),
                             ),
-                    ),
-                    if (localCaption != null)
-                      Positioned(
-                        left: 2,
-                        right: 2,
-                        bottom: 2,
-                        child: _GestureCaptionChip(
-                          text: localCaption!,
-                          tone: _CaptionTone.local,
-                          compact: true,
+                          )
+                        : null),
+            ),
+            Positioned(
+              left: 10,
+              top: 10,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (call.qualityBadge != null)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          call.qualityBadge!,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
+                    ),
+                  if (call.remoteMicMuted) ...[
+                    const SizedBox(height: 6),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.mic_off,
+                              size: 14,
+                              color: Color(0xFFFCA5A5),
+                            ),
+                            SizedBox(width: 5),
+                            Text(
+                              'Partner muted',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
+                ],
+              ),
+            ),
+            if (call.connectionState == CallConnectionState.failed)
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: Color(0xFFFCA5A5),
+                            size: 28,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            call.errorMessage ?? 'Video connection failed',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else if (!mediaConnected)
+              Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      call.statusMessage ?? 'Connecting remote video…',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (remoteCaption != null)
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: 8,
+                child: _GestureCaptionChip(
+                  text: remoteCaption,
+                  tone: _CaptionTone.remote,
+                ),
+              ),
+            Positioned(
+              left: pos.dx,
+              top: pos.dy,
+              child: Semantics(
+                label: 'Self camera preview (drag to reposition)',
+                child: GestureDetector(
+                  onPanUpdate: (details) {
+                    setState(() {
+                      _pipOffset = Offset(
+                        (pos.dx + details.delta.dx).clamp(10.0, maxX),
+                        (pos.dy + details.delta.dy).clamp(10.0, maxY),
+                      );
+                    });
+                  },
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white24, width: 1.5),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x66000000),
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: SizedBox(
+                        width: pipWidth,
+                        height: pipHeight,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColoredBox(
+                              color: Colors.black54,
+                              child: (call.localRenderer.srcObject != null &&
+                                      call.hasLocalVideo)
+                                  ? RTCVideoView(
+                                      call.localRenderer,
+                                      mirror: call.cameraFacingFront,
+                                    )
+                                  : const Center(
+                                      child: Icon(
+                                        Icons.videocam_off,
+                                        color: Colors.white54,
+                                        size: 26,
+                                      ),
+                                    ),
+                            ),
+                            if (localCaption != null)
+                              Positioned(
+                                left: 2,
+                                right: 2,
+                                bottom: 2,
+                                child: _GestureCaptionChip(
+                                  text: localCaption,
+                                  tone: _CaptionTone.local,
+                                  compact: true,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
@@ -1082,6 +1201,7 @@ class _GestureCaptionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = SignTalkScope.preferencesOf(context).textScaleFactor;
     final bg = tone == _CaptionTone.local
         ? SignTalkColors.primaryBlue.withValues(alpha: 0.92)
         : Colors.black.withValues(alpha: 0.72);
@@ -1103,7 +1223,7 @@ class _GestureCaptionChip extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.white,
-            fontSize: compact ? 13 : 18,
+            fontSize: (compact ? 13.0 : 18.0) * scale,
             fontWeight: FontWeight.w600,
             height: 1.2,
           ),
@@ -1123,6 +1243,7 @@ class _CallControls extends StatelessWidget {
     required this.onDark,
     required this.onToggleMic,
     required this.onToggleCamera,
+    this.onFlipCamera,
     required this.onEnd,
   });
 
@@ -1134,6 +1255,7 @@ class _CallControls extends StatelessWidget {
   final bool onDark;
   final VoidCallback onToggleMic;
   final VoidCallback onToggleCamera;
+  final VoidCallback? onFlipCamera;
   final VoidCallback onEnd;
 
   @override
@@ -1157,6 +1279,13 @@ class _CallControls extends StatelessWidget {
             onDark: onDark,
             onTap: enabled ? onToggleCamera : null,
           ),
+          if (onFlipCamera != null)
+            _RoundBtn(
+              icon: Icons.cameraswitch_outlined,
+              label: 'Flip',
+              onDark: onDark,
+              onTap: enabled ? onFlipCamera : null,
+            ),
           if (captionAction != null)
             _RoundBtn(
               icon: sharing
