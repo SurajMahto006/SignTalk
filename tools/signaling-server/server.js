@@ -45,6 +45,8 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.map': 'application/json',
   '.bin': 'application/octet-stream',
+  '.tflite': 'application/octet-stream',
+  '.task': 'application/octet-stream',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -163,6 +165,9 @@ wss.on('connection', (ws, req) => {
     },
   });
 
+  let lastIslFinalKey = '';
+  let lastIslFinalAt = 0;
+  let lastIslSeq = -1;
   let msgCount = 0;
   let windowStart = Date.now();
   ws.on('message', (raw, binary) => {
@@ -347,6 +352,67 @@ wss.on('connection', (ws, req) => {
         for (const peer of peers()) peer.send(JSON.stringify({
           type: msg.type, from: ws.participantId, text: msg.text.slice(-240), final: msg.final !== false
         }));
+      }
+      return;
+    }
+    if (msg.type === 'isl_caption') {
+      const rawText = typeof msg.text === 'string' ? msg.text : '';
+      const rawWord = typeof msg.word === 'string' ? msg.word : '';
+      const rawSentence = typeof msg.sentence === 'string' ? msg.sentence : '';
+      const text = (rawText || rawSentence || rawWord).trim().slice(0, 240);
+      const word = (rawWord || text).trim().slice(0, 120);
+      const sentence = (rawSentence || text).trim().slice(0, 240);
+      if (!text && !word && !sentence) return;
+
+      const isFinal = msg.isFinal !== false;
+      const nowMs = Date.now();
+      const timestamp = Number.isFinite(msg.timestamp) && msg.timestamp > 0
+        ? Math.floor(msg.timestamp)
+        : nowMs;
+      const seq = Number.isSafeInteger(msg.seq) && msg.seq >= 0 ? msg.seq : undefined;
+
+      // Reject duplicate or out-of-order finalized captions from the same sender.
+      if (isFinal) {
+        if (seq !== undefined && seq <= lastIslSeq) return;
+        const dedupKey = `${text.toLowerCase()}|${timestamp}`;
+        if (dedupKey === lastIslFinalKey && nowMs - lastIslFinalAt < 1500) return;
+        if (seq !== undefined) lastIslSeq = seq;
+        lastIslFinalKey = dedupKey;
+        lastIslFinalAt = nowMs;
+      }
+
+      const rawLabel = typeof msg.rawLabel === 'string' ? msg.rawLabel.trim().slice(0, 120) : '';
+      const confidence = Number.isFinite(msg.confidence)
+        ? Math.max(0, Math.min(1, Number(msg.confidence)))
+        : 0;
+      const handsDetected = Number.isInteger(msg.handsDetected)
+        ? Math.max(0, Math.min(2, msg.handsDetected))
+        : undefined;
+      const source = typeof msg.source === 'string' && msg.source.trim()
+        ? msg.source.trim().slice(0, 32)
+        : 'signsense';
+
+      const payload = {
+        type: 'isl_caption',
+        roomId: ws.room,
+        participantId: ws.participantId,
+        from: ws.participantId,
+        text,
+        word,
+        sentence,
+        confidence,
+        timestamp,
+        isFinal,
+        source,
+      };
+      if (rawLabel) payload.rawLabel = rawLabel;
+      if (seq !== undefined) payload.seq = seq;
+      if (handsDetected !== undefined) payload.handsDetected = handsDetected;
+
+      const serialized = JSON.stringify(payload);
+      console.log(`[signaling] relay isl_caption room=${ws.room} final=${isFinal} source=${source}`);
+      for (const peer of peers()) {
+        peer.send(serialized);
       }
       return;
     }

@@ -33,6 +33,12 @@ class WebRtcCallService extends ChangeNotifier {
   String? _roomId;
   String? _participantId;
   bool _isHost = false;
+  int _lastReceivedIslSeq = -1;
+  String? _lastReceivedIslKey;
+  DateTime? _lastReceivedIslAt;
+
+  String? get roomId => _roomId;
+  String? get participantId => _participantId;
   bool _makingOffer = false;
   int _signalingGeneration = 0;
   bool _signalingJoined = false;
@@ -790,6 +796,9 @@ class WebRtcCallService extends ChangeNotifier {
         case 'peer_joined':
           _signalingJoined = true;
           peersInRoom += 1;
+          _lastReceivedIslSeq = -1;
+          _lastReceivedIslKey = null;
+          _lastReceivedIslAt = null;
           statusMessage = 'Peer joined';
           notifyListeners();
           if (_isHost && !_makingOffer && _peerConnection != null) {
@@ -797,6 +806,9 @@ class WebRtcCallService extends ChangeNotifier {
           }
         case 'peer_left':
           _isHost = msg['role'] == 'host' || msg['role'] == null;
+          _lastReceivedIslSeq = -1;
+          _lastReceivedIslKey = null;
+          _lastReceivedIslAt = null;
           peersInRoom =
               (msg['peers'] as num?)?.toInt() ?? max(0, peersInRoom - 1);
           await _prepareForPeerRejoin();
@@ -866,31 +878,85 @@ class WebRtcCallService extends ChangeNotifier {
     required String word,
     required String sentence,
     required double confidence,
+    String? text,
+    String? rawLabel,
+    int? timestamp,
+    bool isFinal = true,
+    String source = 'signsense',
+    int? seq,
+    int? handsDetected,
   }) {
     if (!_signalingJoined || _participantId == null) return false;
-    _send({
+    final cleanText = (text ?? sentence).trim().isNotEmpty
+        ? (text ?? sentence).trim()
+        : word.trim();
+    if (cleanText.isEmpty) return false;
+    final payload = <String, dynamic>{
       'type': 'isl_caption',
+      'roomId': _roomId,
+      'participantId': _participantId,
       'from': _participantId,
-      'word': word,
-      'sentence': sentence,
-      'confidence': confidence,
-    });
+      'text': cleanText,
+      'word': word.trim().isNotEmpty ? word.trim() : cleanText,
+      'sentence': sentence.trim().isNotEmpty ? sentence.trim() : cleanText,
+      'confidence': confidence.clamp(0.0, 1.0),
+      'timestamp': timestamp ?? DateTime.now().millisecondsSinceEpoch,
+      'isFinal': isFinal,
+      'source': source,
+    };
+    if (rawLabel != null && rawLabel.trim().isNotEmpty) {
+      payload['rawLabel'] = rawLabel.trim();
+    }
+    if (seq != null) payload['seq'] = seq;
+    if (handsDetected != null) payload['handsDetected'] = handsDetected;
+    _send(payload);
     return true;
   }
 
   void _handleIslCaption(Map<String, dynamic> msg) {
-    final from = msg['from']?.toString();
+    final from = msg['participantId']?.toString() ?? msg['from']?.toString();
     if (from != null && from == _participantId) return;
-    final word = msg['word']?.toString() ?? '';
-    final sentence = msg['sentence']?.toString() ?? word;
-    if (word.isEmpty && sentence.isEmpty) return;
-    final confidence = (msg['confidence'] as num?)?.toDouble() ?? 0;
+    final msgRoom = msg['roomId']?.toString();
+    if (msgRoom != null && _roomId != null && msgRoom != _roomId) return;
+    final rawWord = msg['word']?.toString() ?? '';
+    final rawSentence = msg['sentence']?.toString() ?? '';
+    final rawText = msg['text']?.toString() ?? '';
+    final text = rawText.trim().isNotEmpty
+        ? rawText.trim()
+        : (rawSentence.trim().isNotEmpty ? rawSentence.trim() : rawWord.trim());
+    if (text.isEmpty) return;
+
+    final isFinal = msg['isFinal'] != false;
+    final seq = (msg['seq'] as num?)?.toInt();
+    final now = DateTime.now();
+    if (isFinal) {
+      if (seq != null && seq <= _lastReceivedIslSeq) return;
+      final dedupKey = '${text.toLowerCase()}|${msg['timestamp'] ?? ''}';
+      if (dedupKey == _lastReceivedIslKey &&
+          _lastReceivedIslAt != null &&
+          now.difference(_lastReceivedIslAt!) < const Duration(milliseconds: 1500)) {
+        return;
+      }
+      if (seq != null) _lastReceivedIslSeq = seq;
+      _lastReceivedIslKey = dedupKey;
+      _lastReceivedIslAt = now;
+    }
+
+    final confidence = ((msg['confidence'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
     _islCaptionController.add(
       IslCaptionMessage(
         fromParticipantId: from,
-        word: word,
-        sentence: sentence,
+        roomId: msgRoom ?? _roomId,
+        text: text,
+        word: rawWord.trim().isNotEmpty ? rawWord.trim() : text,
+        sentence: rawSentence.trim().isNotEmpty ? rawSentence.trim() : text,
+        rawLabel: msg['rawLabel']?.toString(),
         confidence: confidence,
+        timestamp: (msg['timestamp'] as num?)?.toInt() ?? now.millisecondsSinceEpoch,
+        isFinal: isFinal,
+        source: msg['source']?.toString() ?? 'signsense',
+        seq: seq,
+        handsDetected: (msg['handsDetected'] as num?)?.toInt(),
       ),
     );
     notifyListeners();
@@ -1002,6 +1068,9 @@ class WebRtcCallService extends ChangeNotifier {
     stopSharing(notify: false);
     _signalingGeneration++;
     _signalingJoined = false;
+    _lastReceivedIslSeq = -1;
+    _lastReceivedIslKey = null;
+    _lastReceivedIslAt = null;
     _signalingChain = Future<void>.value();
     _clearNegotiationTimeout();
     _iceBuffer.reset();
