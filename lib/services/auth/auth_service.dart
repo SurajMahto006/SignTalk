@@ -485,11 +485,12 @@ class AuthService extends ChangeNotifier {
 
   /// Ends the active user session and returns to login gate.
   Future<void> logout() async {
+    final closingUserId = _currentUser?.userId;
     _sessionEpoch++;
     _currentUser = null;
     await _prefs?.remove(_keyActiveSessionUserId);
     notifyListeners();
-    unawaited(CloudDatabase.instance.signOut());
+    unawaited(CloudDatabase.instance.signOut(userId: closingUserId));
   }
 }
 

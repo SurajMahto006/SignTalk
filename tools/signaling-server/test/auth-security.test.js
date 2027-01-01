@@ -211,4 +211,41 @@ test('signaling rejects unauthenticated/query-token requests, enforces persisten
   const relayed = bob.msgs.find((m) => m.type === 'offer');
   assert.ok(relayed);
   assert.equal(relayed.from, 'p-alice');
+
+  // 8. Presence subscription, multi-tab survival, offline broadcast, and call_cancel
+  alice.send(JSON.stringify({ type: 'presence_subscribe', userIds: ['bobsec'] }));
+  await new Promise((r) => setTimeout(r, 40));
+  const snap = alice.msgs.find((m) => m.type === 'presence_snapshot');
+  assert.ok(snap);
+  assert.equal(snap.users.bobsec.online, true);
+
+  // Second tab for Bob joins and leaves; Bob stays online because tab 1 is open
+  const bobTab2 = await connectAuthed('uid-bob-sec');
+  bobTab2.send(JSON.stringify({ type: 'register', userId: 'bobsec' }));
+  await new Promise((r) => setTimeout(r, 40));
+  bobTab2.terminate();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(alice.msgs.some((m) => m.type === 'presence' && m.userId === 'bobsec' && m.online === false), false);
+
+  // Alice invites Bob with photo & cancels before answer
+  alice.send(JSON.stringify({
+    type: 'invite',
+    toUserId: 'bobsec',
+    fromName: 'Alice',
+    fromPhotoUrl: 'https://example.com/a.jpg',
+    audioOnly: false,
+    roomId: 'call-cancel-room',
+  }));
+  await new Promise((r) => setTimeout(r, 40));
+  const incoming = bob.msgs.find((m) => m.roomId === 'call-cancel-room' && m.type === 'incoming_call');
+  assert.ok(incoming);
+  assert.equal(incoming.fromPhotoUrl, 'https://example.com/a.jpg');
+  alice.send(JSON.stringify({ type: 'call_cancel', toUserId: 'bobsec', roomId: 'call-cancel-room' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(bob.msgs.some((m) => m.type === 'call_cancelled' && m.roomId === 'call-cancel-room'));
+
+  // Closing Bob's last socket marks Bob offline immediately
+  bob.terminate();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(alice.msgs.some((m) => m.type === 'presence' && m.userId === 'bobsec' && m.online === false));
 });

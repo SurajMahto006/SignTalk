@@ -190,6 +190,47 @@ function inboxPeer(inboxes, userId) {
   return ws;
 }
 
+function addUserSocket(userSockets, userId, ws) {
+  const id = normalizeUserId(userId);
+  if (!id) return 0;
+  let set = userSockets.get(id);
+  if (!set) {
+    set = new Set();
+    userSockets.set(id, set);
+  }
+  set.add(ws);
+  return set.size;
+}
+
+function removeUserSocket(userSockets, inboxes, ws) {
+  const id = ws.inboxUserId;
+  if (!id) return { userId: null, remaining: 0 };
+  const set = userSockets.get(id);
+  if (!set) return { userId: id, remaining: 0 };
+  set.delete(ws);
+  if (set.size === 0) {
+    userSockets.delete(id);
+    return { userId: id, remaining: 0 };
+  }
+  // Keep inboxes pointing to a live surviving socket for this user.
+  const next = [...set].find((sock) => sock.readyState === 1);
+  if (next) {
+    inboxes.set(id, next);
+  }
+  return { userId: id, remaining: set.size };
+}
+
+function inboxPeers(userSockets, inboxes, userId) {
+  const id = normalizeUserId(userId);
+  if (!id) return [];
+  const set = userSockets.get(id);
+  if (set && set.size > 0) {
+    return [...set].filter((ws) => ws.readyState === 1);
+  }
+  const single = inboxPeer(inboxes, id);
+  return single ? [single] : [];
+}
+
 module.exports = {
   MAX_PEERS_PER_ROOM,
   validateRoomId,
@@ -202,6 +243,9 @@ module.exports = {
   registerInbox,
   unregisterInbox,
   inboxPeer,
+  addUserSocket,
+  removeUserSocket,
+  inboxPeers,
   recordRoomInvite,
   canJoinRoom,
 };

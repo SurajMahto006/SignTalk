@@ -14,6 +14,10 @@ import '../screens/settings/settings_screen.dart';
 import '../screens/translate/sign_to_text_screen.dart';
 import '../screens/translate/speech_to_text_screen.dart';
 import '../services/auth/auth_service.dart';
+import '../services/cloud/cloud_database.dart';
+import '../services/cloud/web_unload_stub.dart'
+    if (dart.library.js_interop) '../services/cloud/web_unload_web.dart';
+import '../services/contacts/contact_item.dart';
 import '../services/contacts/contacts_service.dart';
 import '../services/permissions/device_permission_status.dart';
 import '../services/webrtc/call_presence.dart';
@@ -28,7 +32,7 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _videoCallOpen = false;
   bool _outgoingCall = true;
@@ -40,18 +44,33 @@ class _MainShellState extends State<MainShell> {
   String _peerUserId = '';
   String _callRoomId = '';
   IncomingCall? _incoming;
+  Timer? _incomingTimeout;
+  Timer? _presenceHeartbeat;
   final _presence = CallPresence();
   StreamSubscription<IncomingCall>? _incomingSub;
+  StreamSubscription<({String roomId, String fromUserId})>? _cancelSub;
+  StreamSubscription<PresenceEvent>? _presenceSub;
   StreamSubscription<LiveChatMessage>? _chatSub;
+  final Map<String, StreamSubscription<List<Map<String, dynamic>>>>
+  _sharedChatSubs = {};
   String? _syncedCloudUserId;
   AuthService? _authListened;
   ContactsService? _contactsListened;
+  int _contactsInitialTab = 0;
 
   static const _tabLabels = ['Home', 'Logs', 'Chats', 'Settings'];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    registerPageUnloadHandler(() {
+      final uid = _syncedCloudUserId;
+      if (uid != null && uid.isNotEmpty) {
+        unawaited(CloudDatabase.instance.updatePresence(userId: uid, online: false));
+      }
+    });
+
     _incomingSub = _presence.incoming.listen((call) {
       if (!mounted) return;
       if (_videoCallOpen) {
@@ -62,17 +81,53 @@ class _MainShellState extends State<MainShell> {
         );
         return;
       }
+      // Close any modal bottom sheet or dialog so incoming call popup always surfaces immediately.
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      _incomingTimeout?.cancel();
+      _incomingTimeout = Timer(const Duration(seconds: 45), () {
+        if (!mounted) return;
+        final missed = _incoming;
+        if (missed != null && missed.roomId == call.roomId) {
+          setState(() => _incoming = null);
+          _notifyMissedCall(missed);
+        }
+      });
       setState(() => _incoming = call);
     });
+
+    _cancelSub = _presence.cancellations.listen((cancel) {
+      if (!mounted) return;
+      final current = _incoming;
+      if (current != null && current.roomId == cancel.roomId) {
+        _incomingTimeout?.cancel();
+        _incomingTimeout = null;
+        setState(() => _incoming = null);
+        _notifyMissedCall(current);
+      }
+    });
+
+    _presenceSub = _presence.presenceUpdates.listen((event) {
+      if (!mounted) return;
+      SignTalkScope.contactsOf(context).applyLivePresence(
+        userId: event.userId,
+        online: event.online,
+        lastSeen: event.lastSeen,
+      );
+    });
+
     _chatSub = _presence.chats.listen((chat) {
       if (!mounted) return;
       final scope = SignTalkScope.of(context);
       final me =
           scope.authService.currentUser?.userId ?? AuthService.demoUserId;
       final senderKey = chat.fromUserId.trim().isNotEmpty
-          ? chat.fromUserId.trim()
+          ? chat.fromUserId.trim().toLowerCase()
           : chat.fromName.trim();
       if (senderKey.isEmpty) return;
+      if (scope.contactsService?.isCloudBound == true &&
+          scope.contactsService?.isContact(senderKey) != true) {
+        return;
+      }
       unawaited(scope.contacts.ensure(ownerId: me, name: senderKey));
       unawaited(
         scope.conversations.append(
@@ -95,6 +150,30 @@ class _MainShellState extends State<MainShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final uid = _syncedCloudUserId;
+    if (uid == null || uid.isEmpty) return;
+    if (state == AppLifecycleState.resumed) {
+      unawaited(CloudDatabase.instance.updatePresence(userId: uid, online: true));
+      _presence.start(uid);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(CloudDatabase.instance.updatePresence(userId: uid, online: false));
+    }
+  }
+
+  void _notifyMissedCall(IncomingCall call) {
+    if (!mounted) return;
+    final kind = call.audioOnly ? 'audio' : 'video';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Missed $kind call from ${call.fromName} (@${call.fromUserId})'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final scope = SignTalkScope.of(context);
@@ -105,7 +184,8 @@ class _MainShellState extends State<MainShell> {
       auth.addListener(_syncPresence);
     }
     final contactsService = scope.contactsService;
-    if (contactsService != null && !identical(_contactsListened, contactsService)) {
+    if (contactsService != null &&
+        !identical(_contactsListened, contactsService)) {
       _contactsListened?.removeListener(_syncContactsToBook);
       _contactsListened = contactsService;
       contactsService.addListener(_syncContactsToBook);
@@ -116,9 +196,19 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _incomingTimeout?.cancel();
+    _presenceHeartbeat?.cancel();
+    for (final sub in _sharedChatSubs.values) {
+      unawaited(sub.cancel());
+    }
+    _sharedChatSubs.clear();
     _authListened?.removeListener(_syncPresence);
     _contactsListened?.removeListener(_syncContactsToBook);
+    _contactsListened?.unbind(notify: false);
     unawaited(_incomingSub?.cancel());
+    unawaited(_cancelSub?.cancel());
+    unawaited(_presenceSub?.cancel());
     unawaited(_chatSub?.cancel());
     _presence.dispose();
     super.dispose();
@@ -128,27 +218,110 @@ class _MainShellState extends State<MainShell> {
     final service = _contactsListened;
     if (service == null || !mounted) return;
     final scope = SignTalkScope.of(context);
-    final ownerId = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+    final user = scope.authService.currentUser;
+    final ownerId = user?.userId ?? AuthService.demoUserId;
+    final isDemo = ownerId == AuthService.demoUserId || ownerId == 'demo';
+
+    if (service.isCloudBound && !isDemo) {
+      final handles = [
+        for (final c in service.savedContacts)
+          if (c.username.trim().isNotEmpty) c.username.trim().toLowerCase(),
+      ];
+      unawaited(scope.contacts.syncAcceptedHandles(ownerId, handles));
+      _presence.subscribePresence(handles);
+      _syncSharedChatListeners(ownerId, handles);
+      return;
+    }
+
     for (final c in service.savedContacts) {
       final key = c.username.trim().isNotEmpty ? c.username.trim() : c.name.trim();
       if (key.isNotEmpty) {
-        unawaited(scope.contacts.ensure(ownerId: ownerId, name: c.name));
+        unawaited(scope.contacts.ensure(ownerId: ownerId, name: key));
       }
     }
   }
 
+  void _syncSharedChatListeners(String ownerId, List<String> peerHandles) {
+    final needed = peerHandles.toSet();
+    for (final existing in _sharedChatSubs.keys.toList()) {
+      if (!needed.contains(existing)) {
+        unawaited(_sharedChatSubs.remove(existing)?.cancel());
+      }
+    }
+    for (final peer in needed) {
+      if (_sharedChatSubs.containsKey(peer)) continue;
+      _sharedChatSubs[peer] = CloudDatabase.instance
+          .watchSharedMessages(userA: ownerId, userB: peer)
+          .listen((docs) {
+        if (!mounted) return;
+        final scope = SignTalkScope.of(context);
+        unawaited(
+          scope.conversations.applySharedSnapshot(
+            ownerId: ownerId,
+            peerUserId: peer,
+            docs: docs,
+          ),
+        );
+      });
+    }
+  }
+
   void _syncPresence() {
-    final id = _authListened?.currentUser?.userId;
-    if (id == null || id.trim().isEmpty) {
+    final user = _authListened?.currentUser;
+    final id = user?.userId;
+    if (user == null || id == null || id.trim().isEmpty) {
       _presence.stop();
+      _presenceHeartbeat?.cancel();
+      _presenceHeartbeat = null;
+      _contactsListened?.unbind(notify: false);
+      for (final sub in _sharedChatSubs.values) {
+        unawaited(sub.cancel());
+      }
+      _sharedChatSubs.clear();
       _syncedCloudUserId = null;
       return;
     }
+
     _presence.start(id);
     if (_syncedCloudUserId != id &&
         id != AuthService.demoUserId &&
         id != 'demo') {
       _syncedCloudUserId = id;
+      unawaited(
+        CloudDatabase.instance.syncPublicProfile(
+          userId: user.userId,
+          name: user.name,
+          role: user.role,
+          online: true,
+        ),
+      );
+      _presenceHeartbeat?.cancel();
+      _presenceHeartbeat = Timer.periodic(const Duration(seconds: 25), (_) {
+        unawaited(CloudDatabase.instance.updatePresence(userId: id, online: true));
+      });
+      _contactsListened?.bindUser(
+        user,
+        onIncomingNotification: (req) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Connection request from ${req.user.name} (${req.user.displayHandle})',
+              ),
+              behavior: SnackBarBehavior.floating,
+              action: SnackBarAction(
+                label: 'View',
+                onPressed: () {
+                  setState(() {
+                    _contactsInitialTab = 1;
+                    _activeTool = 'contacts';
+                  });
+                },
+              ),
+            ),
+          );
+        },
+      );
       unawaited(_hydrateCloudData(id));
     }
   }
@@ -179,11 +352,13 @@ class _MainShellState extends State<MainShell> {
       canPop: canPopShell,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_incoming != null) {
+          _declineIncoming();
+          return;
+        }
         setState(() {
           if (_videoCallOpen) {
             _videoCallOpen = false;
-          } else if (_incoming != null) {
-            _incoming = null;
           } else if (_activeTool != null) {
             _activeTool = null;
           } else if (_chatContact != null) {
@@ -194,74 +369,75 @@ class _MainShellState extends State<MainShell> {
         });
       },
       child: Scaffold(
-      backgroundColor: SignTalkColors.background,
-      body: SafeArea(
-        child: Center(
-          child: SizedBox(
-            width: appWidth,
-            child: DecoratedBox(
-              decoration: const BoxDecoration(color: SignTalkColors.background),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: _incoming != null && !_videoCallOpen
-                        ? _IncomingCallView(
-                            call: _incoming!,
-                            onAccept: _acceptIncoming,
-                            onDecline: _declineIncoming,
-                          )
-                        : _videoCallOpen
-                        ? VideoCallScreen(
-                            contactName: _contactName,
-                            peerUserId: _peerUserId,
-                            roomId: _callRoomId,
-                            outgoing: _outgoingCall,
-                            audioOnly: _audioOnlyCall,
-                            presence: _presence,
-                            onClose: () =>
-                                setState(() => _videoCallOpen = false),
-                          )
-                        : _activeTool == 'contacts'
-                        ? ContactsScreen(
-                            onBack: _closeTool,
-                            onOpenChat: (name) {
-                              _closeTool();
-                              _openContactConversation(name);
-                            },
-                            onOpenVideoCall: (name) {
-                              _closeTool();
-                              _openContactVideoCall(name);
-                            },
-                          )
-                        : _activeTool == 'sign'
-                        ? SignToTextScreen(
-                            onBack: _closeTool,
-                            onOpenSettings: _openSettings,
-                            onSendToConversations: _sendSignTextToConversation,
-                          )
-                        : _activeTool == 'speech'
-                        ? SpeechToTextScreen(
-                            onBack: _closeTool,
-                            onOpenSettings: _openSettings,
-                            onSendToConversations:
-                                _sendSpeechTextToConversation,
-                          )
-                        : _activeTool == 'learn'
-                        ? LearnIslScreen(onBack: _closeTool)
-                        : _buildTabBody(),
-                  ),
-                  if (!_videoCallOpen && _incoming == null)
-                    _SignTalkBottomNav(
-                      selectedIndex: _selectedIndex,
-                      onSelected: _onTabSelected,
+        backgroundColor: SignTalkColors.background,
+        body: SafeArea(
+          child: Center(
+            child: SizedBox(
+              width: appWidth,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(color: SignTalkColors.background),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: _incoming != null && !_videoCallOpen
+                          ? _IncomingCallView(
+                              call: _incoming!,
+                              onAccept: _acceptIncoming,
+                              onDecline: _declineIncoming,
+                            )
+                          : _videoCallOpen
+                          ? VideoCallScreen(
+                              contactName: _contactName,
+                              peerUserId: _peerUserId,
+                              roomId: _callRoomId,
+                              outgoing: _outgoingCall,
+                              audioOnly: _audioOnlyCall,
+                              presence: _presence,
+                              onClose: () =>
+                                  setState(() => _videoCallOpen = false),
+                            )
+                          : _activeTool == 'contacts'
+                          ? ContactsScreen(
+                              initialTabIndex: _contactsInitialTab,
+                              onBack: _closeTool,
+                              onOpenChat: (handleOrName) {
+                                _closeTool();
+                                _openContactConversation(handleOrName);
+                              },
+                              onOpenVideoCall: (handleOrName) {
+                                _closeTool();
+                                _openContactVideoCall(handleOrName);
+                              },
+                            )
+                          : _activeTool == 'sign'
+                          ? SignToTextScreen(
+                              onBack: _closeTool,
+                              onOpenSettings: _openSettings,
+                              onSendToConversations: _sendSignTextToConversation,
+                            )
+                          : _activeTool == 'speech'
+                          ? SpeechToTextScreen(
+                              onBack: _closeTool,
+                              onOpenSettings: _openSettings,
+                              onSendToConversations:
+                                  _sendSpeechTextToConversation,
+                            )
+                          : _activeTool == 'learn'
+                          ? LearnIslScreen(onBack: _closeTool)
+                          : _buildTabBody(),
                     ),
-                ],
+                    if (!_videoCallOpen && _incoming == null)
+                      _SignTalkBottomNav(
+                        selectedIndex: _selectedIndex,
+                        onSelected: _onTabSelected,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
       ),
-    ),
     );
   }
 
@@ -289,7 +465,10 @@ class _MainShellState extends State<MainShell> {
 
   void _openLearn() => setState(() => _activeTool = 'learn');
 
-  void _openContacts() => setState(() => _activeTool = 'contacts');
+  void _openContacts() => setState(() {
+    _contactsInitialTab = 0;
+    _activeTool = 'contacts';
+  });
 
   void _closeTool() => setState(() => _activeTool = null);
 
@@ -314,43 +493,51 @@ class _MainShellState extends State<MainShell> {
   }
 
   void _openVideoCall() {
-    final name = _chatContact ?? _contactName;
-    _startCall(name);
+    final target = _chatContact ?? _contactName;
+    _startCall(target);
   }
 
   void _openAudioCall() {
-    final name = _chatContact ?? _contactName;
-    _startCall(name, audioOnly: true);
+    final target = _chatContact ?? _contactName;
+    _startCall(target, audioOnly: true);
   }
 
-  void _openContactVideoCall(String contactName) => _startCall(contactName);
+  void _openContactVideoCall(String contactIdentifier) =>
+      _startCall(contactIdentifier);
 
-  String _resolvePeerUserId(String contactName) {
+  ContactItem? _findSavedContact(String identifier) {
     try {
-      final saved = SignTalkScope.contactsOf(context).savedContacts;
-      final clean = contactName.replaceAll('@', '').toLowerCase().trim();
-      for (final c in saved) {
-        if (c.name.toLowerCase().trim() == clean ||
-            c.username.toLowerCase().trim() == clean) {
-          return c.username;
-        }
-      }
-    } catch (_) {}
-    return contactName;
+      return SignTalkScope.contactsOf(context).contactByIdentifier(identifier);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _resolvePeerUserId(String identifier) {
+    final found = _findSavedContact(identifier);
+    if (found != null && found.username.trim().isNotEmpty) {
+      return found.username.trim().toLowerCase();
+    }
+    return identifier.replaceAll('@', '').trim().toLowerCase();
   }
 
   void _startCall(
-    String contactName, {
+    String contactIdentifier, {
     bool outgoing = true,
     bool audioOnly = false,
     String? peerUserId,
+    String? displayName,
     String? roomId,
   }) {
-    final peer = peerUserId ?? _resolvePeerUserId(contactName);
+    final contact = _findSavedContact(contactIdentifier);
+    final peer = peerUserId ?? _resolvePeerUserId(contactIdentifier);
+    final label = displayName ?? contact?.name ?? contactIdentifier;
+    final threadKey = contact?.username ?? contactIdentifier;
+    _incomingTimeout?.cancel();
     setState(() {
       _activeTool = null;
-      _chatContact = contactName;
-      _contactName = contactName;
+      _chatContact = threadKey;
+      _contactName = label;
       _peerUserId = peer;
       _callRoomId = roomId ?? newCallRoomId();
       _outgoingCall = outgoing;
@@ -364,15 +551,19 @@ class _MainShellState extends State<MainShell> {
   void _acceptIncoming() {
     final call = _incoming;
     if (call == null) return;
+    _incomingTimeout?.cancel();
+    _incomingTimeout = null;
     _presence.respond(
       toUserId: call.fromUserId,
       accepted: true,
       roomId: call.roomId,
     );
     _startCall(
-      call.fromName,
+      call.fromUserId,
       outgoing: false,
+      audioOnly: call.audioOnly,
       peerUserId: call.fromUserId,
+      displayName: call.fromName,
       roomId: call.roomId,
     );
   }
@@ -380,6 +571,8 @@ class _MainShellState extends State<MainShell> {
   void _declineIncoming() {
     final call = _incoming;
     if (call == null) return;
+    _incomingTimeout?.cancel();
+    _incomingTimeout = null;
     _presence.respond(
       toUserId: call.fromUserId,
       accepted: false,
@@ -388,11 +581,14 @@ class _MainShellState extends State<MainShell> {
     setState(() => _incoming = null);
   }
 
-  void _openContactConversation(String contactName) {
+  void _openContactConversation(String contactIdentifier) {
+    final contact = _findSavedContact(contactIdentifier);
+    final key = contact?.username ?? contactIdentifier;
+    final label = contact?.name ?? contactIdentifier;
     setState(() {
       _activeTool = null;
-      _chatContact = contactName;
-      _contactName = contactName;
+      _chatContact = key;
+      _contactName = label;
       _selectedIndex = 2;
       _conversationsSession++;
     });
@@ -592,6 +788,7 @@ class _IncomingCallView extends StatelessWidget {
     final initial = call.fromName.trim().isEmpty
         ? '?'
         : call.fromName.trim()[0].toUpperCase();
+    final hasPhoto = call.fromPhotoUrl.trim().isNotEmpty;
     return ColoredBox(
       color: const Color(0xFF0B0B0C),
       child: Padding(
@@ -602,6 +799,7 @@ class _IncomingCallView extends StatelessWidget {
             CircleAvatar(
               radius: 52,
               backgroundColor: SignTalkColors.primaryBlue,
+              foregroundImage: hasPhoto ? NetworkImage(call.fromPhotoUrl) : null,
               child: Text(
                 initial,
                 style: const TextStyle(
@@ -611,7 +809,7 @@ class _IncomingCallView extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 20),
             Text(
               call.fromName,
               textAlign: TextAlign.center,
@@ -621,10 +819,31 @@ class _IncomingCallView extends StatelessWidget {
                 fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: 8),
-            const Text(
-              'Incoming video call',
-              style: TextStyle(color: Colors.white70, fontSize: 16),
+            const SizedBox(height: 6),
+            Text(
+              '@${call.fromUserId}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white12,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                call.audioOnly ? 'Incoming audio call' : 'Incoming video call',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
             const Spacer(),
             Row(
@@ -638,7 +857,7 @@ class _IncomingCallView extends StatelessWidget {
                 ),
                 _RoundCallButton(
                   color: const Color(0xFF22C55E),
-                  icon: Icons.videocam,
+                  icon: call.audioOnly ? Icons.call : Icons.videocam,
                   label: 'Accept',
                   onPressed: onAccept,
                 ),

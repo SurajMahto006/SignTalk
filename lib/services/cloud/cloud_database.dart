@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -77,6 +79,49 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
+  String? get currentAuthUid {
+    if (!ready) return null;
+    try {
+      return FirebaseAuth.instance.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String get currentPhotoUrl {
+    if (!ready) return '';
+    try {
+      return FirebaseAuth.instance.currentUser?.photoURL ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String pairIdFor(String a, String b) {
+    final cleanA = a.trim().toLowerCase().replaceAll('@', '');
+    final cleanB = b.trim().toLowerCase().replaceAll('@', '');
+    final pair = [cleanA, cleanB]..sort();
+    return '${pair[0]}__${pair[1]}';
+  }
+
+  DocumentReference<Map<String, dynamic>> _publicProfileDoc(String userId) {
+    return FirebaseFirestore.instance
+        .collection('public_profiles')
+        .doc(userId.trim().toLowerCase());
+  }
+
+  DocumentReference<Map<String, dynamic>> _requestDoc(String pairId) {
+    return FirebaseFirestore.instance
+        .collection('contact_requests')
+        .doc(pairId);
+  }
+
+  DocumentReference<Map<String, dynamic>> _conversationDoc(String pairId) {
+    return FirebaseFirestore.instance
+        .collection('conversations')
+        .doc(pairId);
+  }
+
   DocumentReference<Map<String, dynamic>> _userDoc(String userId) {
     return FirebaseFirestore.instance
         .collection('users')
@@ -138,6 +183,12 @@ class CloudDatabase extends ChangeNotifier {
       try {
         await _handleDoc(cleaned).set({'uid': uid, 'email': inbox});
         await _saveUserDoc(cleaned, profile);
+        await syncPublicProfile(
+          userId: cleaned,
+          name: name,
+          role: role,
+          online: true,
+        );
       } catch (error) {
         lastError = error.toString();
         if (kDebugMode) {
@@ -243,14 +294,28 @@ class CloudDatabase extends ChangeNotifier {
         final doc = byUid.docs.first;
         final userId = (doc.data()['userId'] as String?) ?? doc.id;
         if (userId == FirebaseConfig.guestUserId) return null;
-        return _accountFromMap(userId, doc.data());
+        final account = _accountFromMap(userId, doc.data());
+        unawaited(syncPublicProfile(
+          userId: account.userId,
+          name: account.name,
+          role: account.role,
+          online: true,
+        ));
+        return account;
       }
       final email = signedIn.email;
       if (email != null && email.endsWith('@signtalk.app')) {
         final userId = email.split('@').first;
         if (userId == FirebaseConfig.guestUserId) return null;
         final doc = await _userDoc(userId).get();
-        return _accountFromMap(userId, doc.data());
+        final account = _accountFromMap(userId, doc.data());
+        unawaited(syncPublicProfile(
+          userId: account.userId,
+          name: account.name,
+          role: account.role,
+          online: true,
+        ));
+        return account;
       }
       final phone = signedIn.phoneNumber;
       if (phone != null && phone.isNotEmpty) {
@@ -262,7 +327,14 @@ class CloudDatabase extends ChangeNotifier {
         if (byPhone.docs.isNotEmpty) {
           final doc = byPhone.docs.first;
           final userId = (doc.data()['userId'] as String?) ?? doc.id;
-          return _accountFromMap(userId, doc.data());
+          final account = _accountFromMap(userId, doc.data());
+          unawaited(syncPublicProfile(
+            userId: account.userId,
+            name: account.name,
+            role: account.role,
+            online: true,
+          ));
+          return account;
         }
       }
       return null;
@@ -477,6 +549,13 @@ class CloudDatabase extends ChangeNotifier {
         'email': inbox,
       });
       await _saveUserDoc(cleaned, profile);
+      await syncPublicProfile(
+        userId: cleaned,
+        name: trimmedName,
+        role: role,
+        photoUrl: signedIn.photoURL ?? '',
+        online: true,
+      );
       notifyListeners();
       return CloudSignIn(success: true, user: _accountFromMap(cleaned, profile));
     } on FirebaseException catch (error) {
@@ -785,6 +864,11 @@ class CloudDatabase extends ChangeNotifier {
             'role': role,
             'updatedAt': FieldValue.serverTimestamp(),
           }, SetOptions(merge: true));
+      await syncPublicProfile(
+        userId: userId,
+        name: name,
+        role: role,
+      );
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[CloudDatabase] Profile save failed: $error');
@@ -792,13 +876,361 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
-  Future<void> signOut() async {
+  Future<void> signOut({String? userId}) async {
     if (!ready) return;
+    if (userId != null && userId.trim().isNotEmpty) {
+      await updatePresence(userId: userId, online: false);
+    }
     try {
       await FirebaseAuth.instance.signOut();
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[CloudDatabase] Sign out failed: $error');
+      }
+    }
+  }
+
+  Future<void> syncPublicProfile({
+    required String userId,
+    required String name,
+    required String role,
+    String? photoUrl,
+    bool online = true,
+  }) async {
+    final cleaned = userId.trim().toLowerCase();
+    if (!_canSync(cleaned) || !RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(cleaned)) {
+      return;
+    }
+    final uid = currentAuthUid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      await _publicProfileDoc(cleaned).set({
+        'username': cleaned,
+        'name': name.trim().isEmpty ? cleaned : name.trim(),
+        'role': role.trim().isEmpty ? 'Normal person' : role.trim(),
+        'photoUrl': (photoUrl ?? currentPhotoUrl).trim(),
+        'authUid': uid,
+        'online': online,
+        'lastSeen': FieldValue.serverTimestamp(),
+        'heartbeatAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Public profile sync failed: $error');
+      }
+    }
+  }
+
+  Future<void> updatePresence({
+    required String userId,
+    required bool online,
+  }) async {
+    final cleaned = userId.trim().toLowerCase();
+    if (!_canSync(cleaned) || !RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(cleaned)) {
+      return;
+    }
+    final uid = currentAuthUid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      await _publicProfileDoc(cleaned).set({
+        'username': cleaned,
+        'authUid': uid,
+        'online': online,
+        'lastSeen': FieldValue.serverTimestamp(),
+        if (online) 'heartbeatAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Presence update failed: $error');
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchPublicProfile(String username) async {
+    if (!ready) return null;
+    final clean = username.trim().toLowerCase().replaceAll('@', '');
+    if (clean.isEmpty) return null;
+    try {
+      final doc = await _publicProfileDoc(clean).get();
+      if (!doc.exists) return null;
+      return {...?doc.data(), 'username': doc.id};
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Stream<Map<String, dynamic>?> watchPublicProfile(String username) {
+    if (!ready) return const Stream.empty();
+    final clean = username.trim().toLowerCase().replaceAll('@', '');
+    if (clean.isEmpty) return const Stream.empty();
+    return _publicProfileDoc(clean).snapshots().map(
+      (doc) => doc.exists ? {...?doc.data(), 'username': doc.id} : null,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> searchPublicProfiles(
+    String query, {
+    String? excludeUserId,
+  }) async {
+    if (!ready) return const [];
+    final clean = query.trim().toLowerCase().replaceAll('@', '');
+    if (clean.isEmpty) return const [];
+    final exclude = (excludeUserId ?? '').trim().toLowerCase();
+    final results = <String, Map<String, dynamic>>{};
+    try {
+      final exact = await _publicProfileDoc(clean).get();
+      if (exact.exists && exact.data() != null) {
+        results[exact.id] = {...exact.data()!, 'username': exact.id};
+      }
+      final prefixSnap = await FirebaseFirestore.instance
+          .collection('public_profiles')
+          .where('username', isGreaterThanOrEqualTo: clean)
+          .where('username', isLessThan: '$clean\uf8ff')
+          .limit(20)
+          .get();
+      for (final doc in prefixSnap.docs) {
+        results[doc.id] = {...doc.data(), 'username': doc.id};
+      }
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Search public profiles failed: $error');
+      }
+    }
+    if (exclude.isNotEmpty) {
+      results.remove(exclude);
+    }
+    return results.values.toList();
+  }
+
+  Stream<List<Map<String, dynamic>>> watchIncomingRequests(String authUid) {
+    if (!ready || authUid.isEmpty) return const Stream.empty();
+    return FirebaseFirestore.instance
+        .collection('contact_requests')
+        .where('toAuthUid', isEqualTo: authUid)
+        .snapshots()
+        .map((snap) => [
+              for (final doc in snap.docs) {...doc.data(), 'id': doc.id},
+            ]);
+  }
+
+  Stream<List<Map<String, dynamic>>> watchOutgoingRequests(String authUid) {
+    if (!ready || authUid.isEmpty) return const Stream.empty();
+    return FirebaseFirestore.instance
+        .collection('contact_requests')
+        .where('fromAuthUid', isEqualTo: authUid)
+        .snapshots()
+        .map((snap) => [
+              for (final doc in snap.docs) {...doc.data(), 'id': doc.id},
+            ]);
+  }
+
+  Future<String?> sendContactRequest({
+    required AuthUser fromUser,
+    required String toUsername,
+  }) async {
+    if (!ready) return 'Connect online to send contact requests.';
+    final fromUid = currentAuthUid;
+    if (fromUid == null || fromUid.isEmpty) {
+      return 'Sign in online before sending requests.';
+    }
+    final fromHandle = fromUser.userId.trim().toLowerCase();
+    final targetHandle = toUsername.trim().toLowerCase().replaceAll('@', '');
+    if (targetHandle.isEmpty) return 'Enter a valid username.';
+    if (fromHandle == targetHandle) {
+      return 'You cannot send a connection request to yourself.';
+    }
+
+    try {
+      final targetProfile = await fetchPublicProfile(targetHandle);
+      if (targetProfile == null) {
+        return 'No registered SignTalk user found for "@$targetHandle".';
+      }
+      final toUid = (targetProfile['authUid'] as String? ?? '').trim();
+      if (toUid.isEmpty || toUid == fromUid) {
+        return 'Cannot send request to this account.';
+      }
+      final pairId = pairIdFor(fromHandle, targetHandle);
+      final reqRef = _requestDoc(pairId);
+      final existing = await reqRef.get();
+      if (existing.exists) {
+        final data = existing.data() ?? const <String, dynamic>{};
+        final status = (data['status'] as String? ?? '').toLowerCase();
+        if (status == 'accepted') {
+          return 'You are already connected with @$targetHandle.';
+        }
+        if (status == 'pending') {
+          return 'A connection request with @$targetHandle is already pending.';
+        }
+        // Declined previously: remove old doc so sender can create a fresh request.
+        await reqRef.delete();
+      }
+
+      await reqRef.set({
+        'pairId': pairId,
+        'fromUserId': fromHandle,
+        'fromAuthUid': fromUid,
+        'fromName': fromUser.name.trim().isEmpty ? fromHandle : fromUser.name.trim(),
+        'fromRole': fromUser.role.trim().isEmpty ? 'Normal person' : fromUser.role.trim(),
+        'fromPhotoUrl': currentPhotoUrl,
+        'toUserId': targetHandle,
+        'toAuthUid': toUid,
+        'toName': (targetProfile['name'] as String? ?? targetHandle).trim(),
+        'toRole': (targetProfile['role'] as String? ?? 'SignTalk Member').trim(),
+        'toPhotoUrl': (targetProfile['photoUrl'] as String? ?? '').trim(),
+        'status': 'pending',
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Send request failed: $error');
+      }
+      return 'Could not send connection request. Try again.';
+    }
+  }
+
+  Future<String?> acceptContactRequest(String pairId) async {
+    if (!ready) return 'Offline';
+    final uid = currentAuthUid;
+    if (uid == null || uid.isEmpty) return 'Sign in required.';
+    try {
+      final ref = _requestDoc(pairId);
+      final snap = await ref.get();
+      if (!snap.exists) return 'Request no longer exists.';
+      final data = snap.data() ?? const <String, dynamic>{};
+      if (data['toAuthUid'] != uid) {
+        return 'Only the recipient can accept this request.';
+      }
+      final fromUser = (data['fromUserId'] as String? ?? '').trim();
+      final toUser = (data['toUserId'] as String? ?? '').trim();
+      final fromUid = (data['fromAuthUid'] as String? ?? '').trim();
+      final toUid = (data['toAuthUid'] as String? ?? '').trim();
+
+      await ref.update({
+        'status': 'accepted',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (fromUser.isNotEmpty && toUser.isNotEmpty && fromUid.isNotEmpty && toUid.isNotEmpty) {
+        final participants = [fromUser, toUser]..sort();
+        final participantUids = [fromUid, toUid];
+        await _conversationDoc(pairId).set({
+          'pairId': pairId,
+          'participants': participants,
+          'participantUids': participantUids,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Accept request failed: $error');
+      }
+      return 'Could not accept request.';
+    }
+  }
+
+  Future<void> declineContactRequest(String pairId) async {
+    if (!ready) return;
+    try {
+      await _requestDoc(pairId).update({
+        'status': 'declined',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Decline request failed: $error');
+      }
+    }
+  }
+
+  Future<void> cancelContactRequest(String pairId) async {
+    if (!ready) return;
+    try {
+      await _requestDoc(pairId).delete();
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Cancel request failed: $error');
+      }
+    }
+  }
+
+  Stream<List<Map<String, dynamic>>> watchSharedMessages({
+    required String userA,
+    required String userB,
+  }) {
+    if (!ready) return const Stream.empty();
+    final pairId = pairIdFor(userA, userB);
+    return _conversationDoc(pairId)
+        .collection('messages')
+        .orderBy('clientCreatedAt')
+        .snapshots()
+        .map((snap) => [
+              for (final doc in snap.docs) {...doc.data(), 'cloudId': doc.id},
+            ]);
+  }
+
+  Future<String?> sendSharedMessage({
+    required String senderUserId,
+    required String recipientUserId,
+    required String recipientAuthUid,
+    required String kind,
+    required String body,
+    required DateTime createdAt,
+  }) async {
+    final senderHandle = senderUserId.trim().toLowerCase();
+    final recipientHandle = recipientUserId.trim().toLowerCase().replaceAll('@', '');
+    if (!_canSync(senderHandle) || recipientHandle.isEmpty) return null;
+    final senderUid = currentAuthUid;
+    if (senderUid == null || senderUid.isEmpty) return null;
+
+    final pairId = pairIdFor(senderHandle, recipientHandle);
+    try {
+      final participants = [senderHandle, recipientHandle]..sort();
+      final uids = <String>[
+        senderUid,
+        if (recipientAuthUid.isNotEmpty) recipientAuthUid,
+      ];
+      await _conversationDoc(pairId).set({
+        'pairId': pairId,
+        'participants': participants,
+        'participantUids': uids,
+        'lastMessage': body,
+        'lastSender': senderHandle,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      final msgRef = await _conversationDoc(pairId).collection('messages').add({
+        'senderUserId': senderHandle,
+        'senderAuthUid': senderUid,
+        'kind': kind,
+        'body': body,
+        'clientCreatedAt': createdAt.toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return msgRef.id;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Shared message send failed: $error');
+      }
+      return null;
+    }
+  }
+
+  Future<void> clearSharedConversation({
+    required String userA,
+    required String userB,
+  }) async {
+    if (!ready) return;
+    final pairId = pairIdFor(userA, userB);
+    try {
+      final msgs = await _conversationDoc(pairId).collection('messages').get();
+      for (final m in msgs.docs) {
+        await m.reference.delete();
+      }
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Clear shared conversation failed: $error');
       }
     }
   }

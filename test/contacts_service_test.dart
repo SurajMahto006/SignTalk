@@ -6,7 +6,7 @@ import 'package:signtalk/services/contacts/contacts_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('ContactsService Tests', () {
+  group('ContactsService & Real Presence Tests', () {
     late ContactsService service;
 
     setUp(() async {
@@ -15,68 +15,77 @@ void main() {
       await service.load();
     });
 
-    test('Initial state loads default contacts and incoming requests', () {
-      expect(service.savedContacts.isNotEmpty, isTrue);
-      expect(service.savedContacts.any((c) => c.username == 'aarav_isl'), isTrue);
-      expect(service.incomingRequests.isNotEmpty, isTrue);
-      expect(service.incomingRequests.first.user.username, 'vikram_singh');
+    test('Initial state has zero fake hardcoded contacts or requests', () {
+      expect(service.savedContacts, isEmpty);
+      expect(service.incomingRequests, isEmpty);
+      expect(service.outgoingRequests, isEmpty);
     });
 
-    test('Accepting an incoming request adds to contacts and removes from requests', () async {
-      final initialCount = service.savedContacts.length;
-      final req = service.incomingRequests.first;
-
-      await service.acceptRequest(req.id);
-
-      expect(service.savedContacts.length, initialCount + 1);
-      expect(service.isContact(req.user.username), isTrue);
-      expect(service.incomingRequests.any((r) => r.id == req.id), isFalse);
-    });
-
-    test('Search users finds matching usernames and names', () {
-      final results = service.searchUsers('ananya');
-      expect(results.any((u) => u.username == 'ananya_k'), isTrue);
-
-      final customResults = service.searchUsers('@new_friend');
-      expect(customResults.any((u) => u.username == 'new_friend'), isTrue);
-    });
-
-    test('Sending request adds to outgoing requests and simulation accepts it', () async {
+    test('Sending request tracks outgoing pending, blocks duplicates, and cannot self-accept', () async {
       final targetUser = ContactItem(
-        id: 'test_user_id',
-        username: 'test_friend',
-        name: 'Test Friend',
+        id: 'user_bob',
+        username: 'bob_isl',
+        name: 'Bob Singh',
         role: 'Signer',
         addedAt: DateTime.now(),
       );
 
-      await service.sendRequest(targetUser);
-      expect(service.isRequestPending('test_friend'), isTrue);
-      expect(service.outgoingRequests.any((r) => r.user.username == 'test_friend'), isTrue);
+      final firstErr = await service.sendRequest(targetUser);
+      expect(firstErr, isNull);
+      expect(service.isRequestPending('bob_isl'), isTrue);
+      expect(service.outgoingRequests.length, 1);
 
-      final outReq = service.outgoingRequests.firstWhere((r) => r.user.username == 'test_friend');
-      await service.simulateAcceptOutgoingRequest(outReq.id);
+      final dupErr = await service.sendRequest(targetUser);
+      expect(dupErr, isNotNull);
+      expect(service.outgoingRequests.length, 1);
 
-      expect(service.isContact('test_friend'), isTrue);
-      expect(service.isRequestPending('test_friend'), isFalse);
+      // Sender cannot accept an outgoing request.
+      final outReq = service.outgoingRequests.first;
+      final acceptErr = await service.acceptRequest(outReq.id);
+      expect(acceptErr, contains('Only the recipient'));
+      expect(service.isContact('bob_isl'), isFalse);
+
+      await service.cancelOutgoingRequest(outReq.id);
+      expect(service.outgoingRequests, isEmpty);
     });
 
-    test('an intentionally empty contacts list survives a reload', () async {
-      for (final contact in service.savedContacts) {
-        await service.removeContact(contact.id);
-      }
-      final reopened = ContactsService();
-      await reopened.load();
-      expect(reopened.savedContacts, isEmpty);
-    });
+    test('Live WebSocket presence overrides and last-seen formatting work accurately', () {
+      final now = DateTime(2026, 5, 1, 14, 0, 0);
+      final freshContact = ContactItem(
+        id: 'u1',
+        username: 'alice_isl',
+        name: 'Alice',
+        role: 'Signer',
+        isOnline: true,
+        heartbeatAt: now.subtract(const Duration(seconds: 15)),
+        lastSeen: now.subtract(const Duration(seconds: 15)),
+        addedAt: now,
+      );
+      expect(freshContact.isPresenceOnline(now: now), isTrue);
+      expect(freshContact.presenceLabel(now: now), 'Active now');
 
-    test('Removing a contact deletes it from saved contacts', () async {
-      final contact = service.savedContacts.first;
-      final initialCount = service.savedContacts.length;
+      // Stale >65s heartbeat expires online status automatically.
+      final staleContact = freshContact.copyWith(
+        heartbeatAt: now.subtract(const Duration(minutes: 5)),
+        lastSeen: now.subtract(const Duration(minutes: 5)),
+      );
+      expect(staleContact.isPresenceOnline(now: now), isFalse);
+      expect(staleContact.presenceLabel(now: now), 'Last seen 5 minutes ago');
 
-      await service.removeContact(contact.id);
-      expect(service.savedContacts.length, initialCount - 1);
-      expect(service.isContact(contact.username), isFalse);
+      final offlineHours = freshContact.copyWith(
+        isOnline: false,
+        heartbeatAt: now.subtract(const Duration(hours: 2)),
+        lastSeen: now.subtract(const Duration(hours: 2)),
+      );
+      expect(offlineHours.isPresenceOnline(now: now), isFalse);
+      expect(offlineHours.presenceLabel(now: now), 'Last seen 2 hours ago');
+
+      final offlineJustNow = freshContact.copyWith(
+        isOnline: false,
+        heartbeatAt: now.subtract(const Duration(seconds: 20)),
+        lastSeen: now.subtract(const Duration(seconds: 20)),
+      );
+      expect(offlineJustNow.presenceLabel(now: now), 'Last seen just now');
     });
   });
 }

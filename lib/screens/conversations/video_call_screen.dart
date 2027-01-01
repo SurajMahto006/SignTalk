@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
+import '../../services/cloud/cloud_database.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../services/webrtc/call_presence.dart';
 import '../../services/webrtc/webrtc_call_config.dart';
@@ -123,6 +124,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       final delivered = await widget.presence.invite(
         toUserId: widget.peerUserId,
         fromName: fromName,
+        fromPhotoUrl: CloudDatabase.instance.currentPhotoUrl,
+        audioOnly: widget.audioOnly,
         roomId: widget.roomId,
       );
       if (!mounted || _closing) return;
@@ -131,7 +134,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         _answerSub = null;
         setState(
           () => _callNote =
-              '${widget.contactName} is not in the app right now.',
+              '${widget.contactName} is offline right now.',
         );
         return;
       }
@@ -467,6 +470,13 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Future<void> _closeCall() async {
     if (_closing) return;
     _closing = true;
+    if (widget.outgoing &&
+        _call.connectionState == CallConnectionState.idle) {
+      widget.presence.cancelCall(
+        toUserId: widget.peerUserId,
+        roomId: widget.roomId,
+      );
+    }
     _call.stopSharing(notify: false);
     final scope = SignTalkScope.of(context);
     widget.onClose();

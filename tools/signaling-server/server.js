@@ -24,6 +24,8 @@ const staticDir = path.resolve(
 const staticEnabled = fs.existsSync(path.join(staticDir, 'index.html'));
 const rooms = new Map();
 const inboxes = new Map();
+const userSockets = new Map();
+const lastSeenByUser = new Map();
 const inboxOwners = new Map();
 const roomAccess = new Map();
 const pendingChats = new Map();
@@ -139,6 +141,52 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocket.Server({ server, maxPayload: 256 * 1024 });
 
+const heartbeatInterval = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    try {
+      client.ping();
+    } catch (_) {}
+  }
+}, 25000);
+heartbeatInterval.unref();
+
+function sendToUser(userId, payload, exceptWs = null) {
+  const targets = room.inboxPeers(userSockets, inboxes, userId);
+  if (targets.length === 0) return 0;
+  const encoded = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  let sent = 0;
+  for (const sock of targets) {
+    if (sock === exceptWs || sock.readyState !== WebSocket.OPEN) continue;
+    try {
+      sock.send(encoded);
+      sent += 1;
+    } catch (_) {}
+  }
+  return sent;
+}
+
+function broadcastPresence(userId, online) {
+  if (!userId) return;
+  const lastSeen = new Date().toISOString();
+  if (!online) {
+    lastSeenByUser.set(userId, lastSeen);
+  }
+  const event = JSON.stringify({ type: 'presence', userId, online, lastSeen });
+  for (const client of wss.clients) {
+    if (client.readyState !== WebSocket.OPEN || !client.inboxUserId) continue;
+    if (client.presenceWatch && client.presenceWatch.has(userId)) {
+      try {
+        client.send(event);
+      } catch (_) {}
+    }
+  }
+}
+
 function rejectUnauthenticated(ws, message = 'Authentication required', code = 4001) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'error', message }));
@@ -158,6 +206,10 @@ wss.on('connection', (ws, req) => {
     return;
   }
   const clientIp = req.socket.remoteAddress;
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
   console.log(`[signaling] connect from ${clientIp}`);
 
   const peers = () => room.peersInRoom(rooms, ws.room, ws);
@@ -312,6 +364,12 @@ wss.on('connection', (ws, req) => {
           ws.send(JSON.stringify({ type: 'error', message: result.error }));
           return;
         }
+        const prevCount = (userSockets.get(result.userId)?.size) || 0;
+        room.addUserSocket(userSockets, result.userId, ws);
+        lastSeenByUser.set(result.userId, new Date().toISOString());
+        if (prevCount === 0) {
+          broadcastPresence(result.userId, true);
+        }
         ws.send(JSON.stringify({ type: 'registered', userId: result.userId }));
         const waiting = pendingChats.get(result.userId) || [];
         pendingChats.delete(result.userId);
@@ -319,14 +377,35 @@ wss.on('connection', (ws, req) => {
       })();
     }
 
+    if (msg.type === 'presence_subscribe' || msg.type === 'presence_query') {
+      if (!ws.inboxUserId) return;
+      const list = Array.isArray(msg.userIds) ? msg.userIds : [];
+      if (!ws.presenceWatch) ws.presenceWatch = new Set();
+      const snapshot = {};
+      for (const rawId of list.slice(0, 100)) {
+        const clean = room.normalizeUserId(rawId);
+        if (!clean) continue;
+        if (msg.type === 'presence_subscribe') {
+          ws.presenceWatch.add(clean);
+        }
+        const live = room.inboxPeers(userSockets, inboxes, clean).length > 0;
+        snapshot[clean] = {
+          online: live,
+          lastSeen: lastSeenByUser.get(clean) || null,
+        };
+      }
+      ws.send(JSON.stringify({ type: 'presence_snapshot', users: snapshot }));
+      return;
+    }
+
     if (msg.type === 'invite') {
       if (!ws.inboxUserId) {
         ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '' }));
         return;
       }
-      const peer = room.inboxPeer(inboxes, msg.toUserId);
+      const peersForTarget = room.inboxPeers(userSockets, inboxes, msg.toUserId);
       const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
-      if (!peer || !roomId) {
+      if (peersForTarget.length === 0 || !roomId) {
         ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId }));
         return;
       }
@@ -341,16 +420,34 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId, error: inviteAcl.error }));
         return;
       }
-      const fromName = String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 40);
-      peer.send(
-        JSON.stringify({
-          type: 'incoming_call',
-          fromUserId: ws.inboxUserId,
-          fromName,
-          roomId: inviteAcl.room,
-        }),
-      );
-      ws.send(JSON.stringify({ type: 'invite_result', delivered: true, roomId: inviteAcl.room }));
+      const fromName = String(msg.fromName || ws.inboxUserId || 'Someone').slice(0, 60);
+      const fromPhotoUrl = typeof msg.fromPhotoUrl === 'string' ? msg.fromPhotoUrl.slice(0, 500) : '';
+      const audioOnly = msg.audioOnly === true;
+      const deliveredCount = sendToUser(msg.toUserId, {
+        type: 'incoming_call',
+        fromUserId: ws.inboxUserId,
+        fromName,
+        fromPhotoUrl,
+        audioOnly,
+        roomId: inviteAcl.room,
+      });
+      ws.send(JSON.stringify({ type: 'invite_result', delivered: deliveredCount > 0, roomId: inviteAcl.room }));
+      return;
+    }
+
+    if (msg.type === 'call_cancel') {
+      if (!ws.inboxUserId) return;
+      const roomId = typeof msg.roomId === 'string' ? msg.roomId.slice(0, 64) : '';
+      if (roomId && roomAccess.has(roomId)) {
+        const access = room.canJoinRoom(roomAccess, roomId, ws);
+        if (access.error) return;
+        roomAccess.delete(roomId);
+      }
+      sendToUser(msg.toUserId, {
+        type: 'call_cancelled',
+        fromUserId: ws.inboxUserId,
+        roomId,
+      });
       return;
     }
 
@@ -359,7 +456,6 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false, error: 'Register handle before messaging' }));
         return;
       }
-      const peer = room.inboxPeer(inboxes, msg.toUserId);
       const body = typeof msg.body === 'string' ? msg.body.trim().slice(0, 500) : '';
       if (!body) {
         ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false }));
@@ -368,10 +464,11 @@ wss.on('connection', (ws, req) => {
       const payload = {
         type: 'chat',
         fromUserId: ws.inboxUserId,
-        fromName: String(msg.fromName || ws.inboxUserId).slice(0, 40),
+        fromName: String(msg.fromName || ws.inboxUserId).slice(0, 60),
         body,
       };
-      if (!peer) {
+      const deliveredCount = sendToUser(msg.toUserId, payload);
+      if (deliveredCount === 0) {
         const id = room.normalizeUserId(msg.toUserId);
         if (id) {
           if (!pendingChats.has(id) && pendingChats.size >= MAX_PENDING_INBOXES) {
@@ -386,7 +483,6 @@ wss.on('connection', (ws, req) => {
         ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: Boolean(id) }));
         return;
       }
-      peer.send(JSON.stringify(payload));
       ws.send(JSON.stringify({ type: 'chat_result', delivered: true }));
       return;
     }
@@ -398,17 +494,22 @@ wss.on('connection', (ws, req) => {
         const access = room.canJoinRoom(roomAccess, roomId, ws);
         if (access.error) return;
       }
-      const peer = room.inboxPeer(inboxes, msg.toUserId);
-      if (peer) {
-        peer.send(
-          JSON.stringify({
-            type: 'call_response',
-            accepted: msg.accepted === true,
-            roomId,
-            fromUserId: ws.inboxUserId,
-          }),
-        );
-      }
+      sendToUser(msg.toUserId, {
+        type: 'call_response',
+        accepted: msg.accepted === true,
+        roomId,
+        fromUserId: ws.inboxUserId,
+      });
+      // Dismiss any other open tabs/devices belonging to the recipient.
+      sendToUser(
+        ws.inboxUserId,
+        {
+          type: 'call_cancelled',
+          fromUserId: room.normalizeUserId(msg.toUserId) || '',
+          roomId,
+        },
+        ws,
+      );
       return;
     }
 
@@ -553,6 +654,10 @@ wss.on('connection', (ws, req) => {
     captions.stop();
     const roomId = ws.room;
     room.unregisterInbox(inboxes, ws);
+    const removed = room.removeUserSocket(userSockets, inboxes, ws);
+    if (removed.userId && removed.remaining === 0) {
+      broadcastPresence(removed.userId, false);
+    }
     const left = room.handleLeave(rooms, ws);
     if (left.room && left.peers === 0) {
       roomAccess.delete(left.room);

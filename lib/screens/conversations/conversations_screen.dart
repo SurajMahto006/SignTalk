@@ -209,47 +209,58 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           };
     _pendingRecognizedSign = false;
 
+    final contactsService = scope.contactsService;
+    final cloudBound = contactsService != null && contactsService.isCloudBound;
+    final targetContact = contactsService?.contactByIdentifier(widget.contactName);
+    if (cloudBound && targetContact == null) {
+      _showSnack('Accept the connection request before messaging this user.');
+      return;
+    }
+
     final ownerId = _ownerId;
     setState(() {
       _inputController.clear();
       _translateHint = null;
     });
     final me = scope.authService.currentUser;
-    var targetPeerId = widget.contactName;
-    try {
-      final saved = SignTalkScope.contactsOf(context).savedContacts;
-      final clean = widget.contactName.replaceAll('@', '').toLowerCase().trim();
-      for (final c in saved) {
-        if (c.name.toLowerCase().trim() == clean ||
-            c.username.toLowerCase().trim() == clean) {
-          targetPeerId = c.username;
-          break;
-        }
+    if (cloudBound && targetContact != null) {
+      final ok = await scope.conversations.sendSharedMessage(
+        ownerId: ownerId,
+        peerUserId: targetContact.username,
+        peerAuthUid: targetContact.authUid,
+        kind: kind.name,
+        body: text,
+        createdAt: DateTime.now(),
+      );
+      if (mounted && !ok) {
+        _showSnack('Message saved locally — check your internet connection.');
       }
-    } catch (_) {}
-    await scope.conversations.append(
-      ownerId: ownerId,
-      contactName: widget.contactName,
-      kind: kind.name,
-      body: text,
-      createdAt: DateTime.now(),
-      fromMe: true,
-    );
-    final sent = await widget.presence.sendChat(
-      toUserId: targetPeerId,
-      fromName: (me?.name.trim().isNotEmpty ?? false)
-          ? me!.name.trim()
-          : (me?.userId ?? 'Someone'),
-      body: text,
-    );
-    if (mounted && !sent.delivered && sent.queued) {
-      _showSnack('${widget.contactName} will see this when they open SignTalk.');
-    } else if (mounted && !sent.delivered) {
-      _showSnack('Saved on this phone. The message could not be sent.');
+    } else {
+      final targetPeerId = targetContact?.username ?? widget.contactName;
+      await scope.conversations.append(
+        ownerId: ownerId,
+        contactName: widget.contactName,
+        kind: kind.name,
+        body: text,
+        createdAt: DateTime.now(),
+        fromMe: true,
+      );
+      final sent = await widget.presence.sendChat(
+        toUserId: targetPeerId,
+        fromName: (me?.name.trim().isNotEmpty ?? false)
+            ? me!.name.trim()
+            : (me?.userId ?? 'Someone'),
+        body: text,
+      );
+      if (mounted && !sent.delivered && sent.queued) {
+        _showSnack('${widget.contactName} will see this when they open SignTalk.');
+      } else if (mounted && !sent.delivered) {
+        _showSnack('Saved on this phone. The message could not be sent.');
+      }
     }
     await scope.activityLogs.addChat(
       ownerId: ownerId,
-      contactName: widget.contactName,
+      contactName: targetContact?.username ?? widget.contactName,
       preview: text,
     );
     _scrollToBottom();
@@ -465,39 +476,58 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           ),
         if (_mode == ConversationInputMode.speak && _speechStatus.isNotEmpty)
           Text('$_speechStatus • Speech may be processed online.'),
-        _ComposerSection(
-          mode: _mode,
-          dictating: _dictating,
-          speakAfterSend: _speakAfterSend,
-          controller: _inputController,
-          onSpeakAfterSendChanged: (v) {
-            setState(() => _speakAfterSend = v);
-            unawaited(
-              SignTalkScope.preferencesOf(context).setSpokenOutputEnabled(v),
-            );
-          },
-          onTextChanged: (v) => setState(() {
-            if (_mode == ConversationInputMode.speak && _dictating) _dictationEdited = true;
-            _translateHint = _mode == ConversationInputMode.translate
-                ? TextToSignReference.hintForText(v)
-                : null;
-          }),
-          onModeChanged: (mode) {
-            setState(() {
-              _mode = mode;
-              _translateHint = mode == ConversationInputMode.translate
-                  ? TextToSignReference.hintForText(_inputController.text)
-                  : null;
-            });
-            if (mode != ConversationInputMode.speak) {
+        if (SignTalkScope.contactsOf(context).isCloudBound &&
+            !SignTalkScope.contactsOf(context).isContact(widget.contactName))
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            color: const Color(0xFFFFFBEB),
+            child: const Text(
+              'Messaging is unlocked once both users accept the connection request.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF92400E),
+              ),
+            ),
+          )
+        else
+          _ComposerSection(
+            mode: _mode,
+            dictating: _dictating,
+            speakAfterSend: _speakAfterSend,
+            controller: _inputController,
+            onSpeakAfterSendChanged: (v) {
+              setState(() => _speakAfterSend = v);
               unawaited(
-                SignTalkScope.of(context).speechRecognition.stopListening(),
+                SignTalkScope.preferencesOf(context).setSpokenOutputEnabled(v),
               );
-              setState(() => _dictating = false);
-            }
-          },
-          onSend: () => unawaited(_sendMessage()),
-        ),
+            },
+            onTextChanged: (v) => setState(() {
+              if (_mode == ConversationInputMode.speak && _dictating) {
+                _dictationEdited = true;
+              }
+              _translateHint = _mode == ConversationInputMode.translate
+                  ? TextToSignReference.hintForText(v)
+                  : null;
+            }),
+            onModeChanged: (mode) {
+              setState(() {
+                _mode = mode;
+                _translateHint = mode == ConversationInputMode.translate
+                    ? TextToSignReference.hintForText(_inputController.text)
+                    : null;
+              });
+              if (mode != ConversationInputMode.speak) {
+                unawaited(
+                  SignTalkScope.of(context).speechRecognition.stopListening(),
+                );
+                setState(() => _dictating = false);
+              }
+            },
+            onSend: () => unawaited(_sendMessage()),
+          ),
       ],
     );
   }
@@ -520,20 +550,28 @@ class _ConversationsHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    ContactItem? contact;
-    try {
-      final contacts = SignTalkScope.contactsOf(context).savedContacts;
-      final clean = contactName.replaceAll('@', '').toLowerCase().trim();
-      contact = contacts.cast<ContactItem?>().firstWhere(
-        (c) =>
-            c?.name.toLowerCase().trim() == clean ||
-            c?.username.toLowerCase().trim() == clean,
-        orElse: () => null,
-      );
-    } catch (_) {}
+    final contactsService = SignTalkScope.of(context).contactsService;
+    if (contactsService == null) {
+      return _buildHeaderContent(context, null);
+    }
+    return ListenableBuilder(
+      listenable: contactsService,
+      builder: (context, _) => _buildHeaderContent(
+        context,
+        contactsService.contactByIdentifier(contactName),
+      ),
+    );
+  }
 
+  Widget _buildHeaderContent(BuildContext context, ContactItem? contact) {
+    final displayTitle = contact?.name ?? contactName;
     final displayHandle = contact?.displayHandle ??
         '@${contactName.toLowerCase().replaceAll(RegExp(r'\s+'), '_')}';
+    final isCloud = SignTalkScope.of(context).contactsService?.isCloudBound == true;
+    final isOnline = contact != null ? contact.isPresenceOnline() : !isCloud;
+    final statusLabel = contact != null
+        ? contact.presenceLabel()
+        : (isCloud ? 'Offline' : 'Offline Demo');
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 12, 12),
@@ -545,7 +583,11 @@ class _ConversationsHeader extends StatelessWidget {
             onPressed: onBack,
           ),
           const SizedBox(width: 10),
-          _ContactAvatar(name: contactName, isOnline: true),
+          _ContactAvatar(
+            name: displayTitle,
+            photoUrl: contact?.photoUrl ?? '',
+            isOnline: isOnline,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -555,7 +597,7 @@ class _ConversationsHeader extends StatelessWidget {
                   children: [
                     Flexible(
                       child: Text(
-                        contactName,
+                        displayTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -575,9 +617,9 @@ class _ConversationsHeader extends StatelessWidget {
                         color: SignTalkColors.blueTint,
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: const Text(
-                        'Saved',
-                        style: TextStyle(
+                      child: Text(
+                        displayHandle,
+                        style: const TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                           color: SignTalkColors.primaryBlue,
@@ -589,40 +631,37 @@ class _ConversationsHeader extends StatelessWidget {
                 const SizedBox(height: 2),
                 Row(
                   children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: SignTalkColors.successGreen,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: SignTalkColors.successGreen
-                                .withValues(alpha: 0.5),
-                            blurRadius: 4,
-                            spreadRadius: 1,
-                          ),
-                        ],
+                    if (isOnline) ...[
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: SignTalkColors.successGreen,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: SignTalkColors.successGreen
+                                  .withValues(alpha: 0.5),
+                              blurRadius: 4,
+                              spreadRadius: 1,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 5),
-                    const Text(
-                      'Online',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: SignTalkColors.successGreen,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
+                      const SizedBox(width: 5),
+                    ],
                     Flexible(
                       child: Text(
-                        displayHandle,
+                        statusLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: SignTalkColors.secondaryText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              isOnline ? FontWeight.w700 : FontWeight.w500,
+                          color: isOnline
+                              ? SignTalkColors.successGreen
+                              : SignTalkColors.secondaryText,
                         ),
                       ),
                     ),
@@ -633,13 +672,13 @@ class _ConversationsHeader extends StatelessWidget {
           ),
           _HeaderIconButton(
             icon: Icons.phone_in_talk_rounded,
-            tooltip: 'Audio call $contactName',
+            tooltip: 'Audio call $displayTitle',
             onPressed: onAudioCall,
           ),
           const SizedBox(width: 8),
           _HeaderIconButton(
             icon: Icons.videocam_rounded,
-            tooltip: 'Video call $contactName',
+            tooltip: 'Video call $displayTitle',
             onPressed: onVideoCall,
           ),
           const SizedBox(width: 6),
@@ -687,9 +726,14 @@ class _HeaderIconButton extends StatelessWidget {
 }
 
 class _ContactAvatar extends StatelessWidget {
-  const _ContactAvatar({required this.name, this.isOnline = true});
+  const _ContactAvatar({
+    required this.name,
+    this.photoUrl = '',
+    this.isOnline = false,
+  });
 
   final String name;
+  final String photoUrl;
   final bool isOnline;
 
   @override
@@ -701,12 +745,14 @@ class _ContactAvatar extends StatelessWidget {
         .take(2)
         .map((word) => word[0].toUpperCase())
         .join();
+    final hasPhoto = photoUrl.trim().isNotEmpty;
     return Stack(
       clipBehavior: Clip.none,
       children: [
         CircleAvatar(
           radius: 23,
           backgroundColor: SignTalkColors.primaryBlue,
+          foregroundImage: hasPhoto ? NetworkImage(photoUrl) : null,
           child: Text(
             initials.isEmpty ? '?' : initials,
             style: const TextStyle(

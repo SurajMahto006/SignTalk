@@ -107,6 +107,23 @@ class ContactBook extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Replaces [ownerId]'s contact handles with real accepted connections.
+  Future<void> syncAcceptedHandles(String ownerId, List<String> handles) async {
+    final owner = ownerId.trim().toLowerCase();
+    if (owner.isEmpty || owner == 'demo' || owner == 'demo_user') return;
+    final cleaned = <String>[];
+    for (final h in handles) {
+      final v = h.trim();
+      if (v.isEmpty) continue;
+      if (!cleaned.any((e) => e.toLowerCase() == v.toLowerCase())) {
+        cleaned.add(v);
+      }
+    }
+    _byOwner[owner] = cleaned;
+    await _persist();
+    notifyListeners();
+  }
+
   static List<String> matching(List<String> names, String query) {
     final needle = query.trim().toLowerCase();
     if (needle.isEmpty) return List<String>.from(names);

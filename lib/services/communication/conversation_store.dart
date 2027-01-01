@@ -155,6 +155,135 @@ class ConversationStore extends ChangeNotifier {
     await sync;
   }
 
+  /// Sends and persists a real two-way message in shared Firestore `/conversations/{pairId}`.
+  Future<bool> sendSharedMessage({
+    required String ownerId,
+    required String peerUserId,
+    required String peerAuthUid,
+    required String kind,
+    required String body,
+    required DateTime createdAt,
+  }) async {
+    if (!isLoaded) await load();
+    final owner = ownerId.trim().toLowerCase();
+    final peer = peerUserId.trim().toLowerCase().replaceAll('@', '');
+    final key = threadKey(owner, peer);
+    final list = _byContact.putIfAbsent(key, () => []);
+    final message = StoredChatMessage(
+      kind: kind,
+      body: body,
+      createdAt: createdAt,
+      fromMe: true,
+    );
+    list.add(message);
+    if (list.length > _maxPerContact) {
+      list.removeRange(0, list.length - _maxPerContact);
+    }
+    notifyListeners();
+
+    String? cloudId;
+    await _syncThread(key, () async {
+      cloudId = await CloudDatabase.instance.sendSharedMessage(
+        senderUserId: owner,
+        recipientUserId: peer,
+        recipientAuthUid: peerAuthUid,
+        kind: kind,
+        body: body,
+        createdAt: createdAt,
+      );
+      final index = list.indexOf(message);
+      if (cloudId != null && index >= 0 && _byContact[key] == list) {
+        list[index] = StoredChatMessage(
+          kind: kind,
+          body: body,
+          createdAt: createdAt,
+          fromMe: true,
+          cloudId: cloudId,
+        );
+      }
+    });
+    await _persist();
+    notifyListeners();
+    return cloudId != null;
+  }
+
+  /// Merges live Firestore messages from `/conversations/{pairId}/messages` without duplicates.
+  Future<void> applySharedSnapshot({
+    required String ownerId,
+    required String peerUserId,
+    required List<Map<String, dynamic>> docs,
+  }) async {
+    if (!isLoaded) await load();
+    final owner = ownerId.trim().toLowerCase();
+    final peer = peerUserId.trim().toLowerCase().replaceAll('@', '');
+    final key = threadKey(owner, peer);
+    final list = _byContact.putIfAbsent(key, () => []);
+
+    final existingByCloudId = <String>{
+      for (final m in list)
+        if (m.cloudId != null && m.cloudId!.isNotEmpty) m.cloudId!,
+    };
+    var changed = false;
+
+    for (final raw in docs) {
+      final cloudId = (raw['cloudId'] as String? ?? '').trim();
+      final body = (raw['body'] as String? ?? '').trim();
+      if (body.isEmpty) continue;
+      if (cloudId.isNotEmpty && existingByCloudId.contains(cloudId)) continue;
+
+      final senderUser =
+          (raw['senderUserId'] as String? ?? '').trim().toLowerCase();
+      final fromMe = senderUser == owner;
+      final kind = (raw['kind'] as String? ?? 'typed').trim();
+      final createdAtStr = raw['clientCreatedAt'] as String?;
+      DateTime createdAt =
+          DateTime.tryParse(createdAtStr ?? '') ?? DateTime.now();
+
+      // Match optimistic local copy if sent right before Firestore snapshot arrived.
+      final optimisticIdx = list.indexWhere(
+        (m) =>
+            m.cloudId == null &&
+            m.fromMe == fromMe &&
+            m.body == body &&
+            m.createdAt.difference(createdAt).inSeconds.abs() < 30,
+      );
+      if (optimisticIdx >= 0) {
+        if (cloudId.isNotEmpty) {
+          list[optimisticIdx] = StoredChatMessage(
+            kind: kind,
+            body: body,
+            createdAt: createdAt,
+            fromMe: fromMe,
+            cloudId: cloudId,
+          );
+          existingByCloudId.add(cloudId);
+          changed = true;
+        }
+        continue;
+      }
+
+      list.add(
+        StoredChatMessage(
+          kind: kind,
+          body: body,
+          createdAt: createdAt,
+          fromMe: fromMe,
+          cloudId: cloudId.isEmpty ? null : cloudId,
+        ),
+      );
+      if (cloudId.isNotEmpty) existingByCloudId.add(cloudId);
+      changed = true;
+    }
+
+    if (!changed) return;
+    list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    if (list.length > _maxPerContact) {
+      list.removeRange(0, list.length - _maxPerContact);
+    }
+    await _persist();
+    notifyListeners();
+  }
+
   Future<void> clearMessages({
     required String ownerId,
     required String contactName,
@@ -164,13 +293,16 @@ class ConversationStore extends ChangeNotifier {
     final key = threadKey(owner, contactName);
     _byContact.remove(key);
     notifyListeners();
-    final sync = _syncThread(
-      key,
-      () => CloudDatabase.instance.clearMessages(
+    final sync = _syncThread(key, () async {
+      await CloudDatabase.instance.clearMessages(
         userId: owner,
         contactName: contactName,
-      ),
-    );
+      );
+      await CloudDatabase.instance.clearSharedConversation(
+        userA: owner,
+        userB: contactName,
+      );
+    });
     await _persist();
     await sync;
   }

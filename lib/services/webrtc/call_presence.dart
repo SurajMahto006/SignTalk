@@ -52,14 +52,30 @@ class IncomingCall {
     required this.fromUserId,
     required this.fromName,
     required this.roomId,
+    this.fromPhotoUrl = '',
+    this.audioOnly = false,
   });
 
   final String fromUserId;
   final String fromName;
   final String roomId;
+  final String fromPhotoUrl;
+  final bool audioOnly;
 }
 
-/// Stays connected so this phone can ring, and so it can ring someone else.
+class PresenceEvent {
+  const PresenceEvent({
+    required this.userId,
+    required this.online,
+    this.lastSeen,
+  });
+
+  final String userId;
+  final bool online;
+  final DateTime? lastSeen;
+}
+
+/// Stays connected to signaling for incoming calls, real-time presence, and call lifecycle events.
 class CallPresence {
   CallPresence({Future<String?> Function()? tokenProvider})
       : _tokenProvider =
@@ -72,18 +88,27 @@ class CallPresence {
   Timer? _pingTimer;
   String? _userId;
   bool _stopped = true;
+  bool _forceTokenRefresh = false;
   int _generation = 0;
+  List<String> _watchedUserIds = const [];
   Completer<bool>? _inviteWait;
   Completer<({bool delivered, bool queued})>? _chatWait;
 
   final _incoming = StreamController<IncomingCall>.broadcast();
   final _responses = StreamController<({String roomId, bool accepted})>.broadcast();
+  final _cancellations =
+      StreamController<({String roomId, String fromUserId})>.broadcast();
   final _chats = StreamController<LiveChatMessage>.broadcast();
+  final _presence = StreamController<PresenceEvent>.broadcast();
 
   Stream<IncomingCall> get incoming => _incoming.stream;
   Stream<({String roomId, bool accepted})> get responses => _responses.stream;
+  Stream<({String roomId, String fromUserId})> get cancellations =>
+      _cancellations.stream;
   Stream<LiveChatMessage> get chats => _chats.stream;
+  Stream<PresenceEvent> get presenceUpdates => _presence.stream;
   String? get userId => _userId;
+  bool get isConnected => _channel != null && !_stopped;
 
   void start(String userId) {
     final id = callUserKey(userId);
@@ -118,10 +143,22 @@ class CallPresence {
     _userId = null;
   }
 
+  void subscribePresence(List<String> userIds) {
+    final cleaned = [
+      for (final raw in userIds)
+        if (callUserKey(raw).isNotEmpty) callUserKey(raw),
+    ];
+    _watchedUserIds = cleaned;
+    if (_channel == null || _userId == null || cleaned.isEmpty) return;
+    _send({'type': 'presence_subscribe', 'userIds': cleaned});
+  }
+
   Future<bool> invite({
     required String toUserId,
     required String fromName,
     required String roomId,
+    String fromPhotoUrl = '',
+    bool audioOnly = false,
   }) async {
     if (_channel == null || _userId == null) return false;
     final wait = Completer<bool>();
@@ -131,6 +168,8 @@ class CallPresence {
       'toUserId': callUserKey(toUserId),
       'fromUserId': _userId,
       'fromName': fromName,
+      'fromPhotoUrl': fromPhotoUrl,
+      'audioOnly': audioOnly,
       'roomId': roomId,
     });
     try {
@@ -141,6 +180,19 @@ class CallPresence {
     } finally {
       if (identical(_inviteWait, wait)) _inviteWait = null;
     }
+  }
+
+  void cancelCall({
+    required String toUserId,
+    required String roomId,
+  }) {
+    if (_channel == null || _userId == null) return;
+    _send({
+      'type': 'call_cancel',
+      'toUserId': callUserKey(toUserId),
+      'fromUserId': _userId,
+      'roomId': roomId,
+    });
   }
 
   Future<({bool delivered, bool queued})> sendChat({
@@ -194,7 +246,13 @@ class CallPresence {
     } catch (_) {}
     _channel = null;
 
-    final token = await _tokenProvider();
+    String? token;
+    if (_forceTokenRefresh && CloudDatabase.instance.ready) {
+      _forceTokenRefresh = false;
+      token = await CloudDatabase.instance.currentIdToken(forceRefresh: true);
+    } else {
+      token = await _tokenProvider();
+    }
     if (_stopped || session != _generation || _userId != userId) return;
     if (token == null || token.trim().isEmpty) {
       if (kDebugMode) {
@@ -208,10 +266,18 @@ class CallPresence {
       _sub = _channel!.stream.listen(
         _onMessage,
         onError: (_) => _scheduleRetry(),
-        onDone: _scheduleRetry,
+        onDone: () {
+          if (_channel?.closeCode == 4001) {
+            _forceTokenRefresh = true;
+          }
+          _scheduleRetry();
+        },
       );
       _send({'type': 'auth', 'token': token.trim()});
       _send({'type': 'register', 'userId': userId});
+      if (_watchedUserIds.isNotEmpty) {
+        _send({'type': 'presence_subscribe', 'userIds': _watchedUserIds});
+      }
       _pingTimer?.cancel();
       _pingTimer = Timer.periodic(
         const Duration(seconds: 25),
@@ -234,6 +300,41 @@ class CallPresence {
       final msg = jsonDecode(raw as String);
       if (msg is! Map) return;
       switch (msg['type']) {
+        case 'registered':
+          if (_watchedUserIds.isNotEmpty) {
+            _send({'type': 'presence_subscribe', 'userIds': _watchedUserIds});
+          }
+          break;
+        case 'presence':
+          final uid = msg['userId']?.toString() ?? '';
+          if (uid.isEmpty) break;
+          _presence.add(
+            PresenceEvent(
+              userId: uid,
+              online: msg['online'] == true,
+              lastSeen: DateTime.tryParse(msg['lastSeen']?.toString() ?? '')
+                  ?.toLocal(),
+            ),
+          );
+          break;
+        case 'presence_snapshot':
+          final users = msg['users'];
+          if (users is Map) {
+            for (final entry in users.entries) {
+              final data = entry.value;
+              if (data is! Map) continue;
+              _presence.add(
+                PresenceEvent(
+                  userId: entry.key.toString(),
+                  online: data['online'] == true,
+                  lastSeen: DateTime.tryParse(
+                    data['lastSeen']?.toString() ?? '',
+                  )?.toLocal(),
+                ),
+              );
+            }
+          }
+          break;
         case 'invite_result':
           final wait = _inviteWait;
           if (wait != null && !wait.isCompleted) {
@@ -269,6 +370,8 @@ class CallPresence {
             IncomingCall(
               fromUserId: fromUserId,
               fromName: msg['fromName']?.toString() ?? fromUserId,
+              fromPhotoUrl: msg['fromPhotoUrl']?.toString() ?? '',
+              audioOnly: msg['audioOnly'] == true,
               roomId: roomId,
             ),
           );
@@ -277,6 +380,14 @@ class CallPresence {
           final roomId = msg['roomId']?.toString() ?? '';
           if (roomId.isEmpty) return;
           _responses.add((roomId: roomId, accepted: msg['accepted'] == true));
+          break;
+        case 'call_cancelled':
+          final roomId = msg['roomId']?.toString() ?? '';
+          if (roomId.isEmpty) return;
+          _cancellations.add((
+            roomId: roomId,
+            fromUserId: msg['fromUserId']?.toString() ?? '',
+          ));
           break;
       }
     } catch (_) {}
@@ -292,6 +403,8 @@ class CallPresence {
     stop();
     unawaited(_incoming.close());
     unawaited(_responses.close());
+    unawaited(_cancellations.close());
     unawaited(_chats.close());
+    unawaited(_presence.close());
   }
 }
