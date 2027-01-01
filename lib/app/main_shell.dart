@@ -349,6 +349,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         _incoming == null &&
         _chatContact == null;
 
+    final hideBottomNav =
+        _videoCallOpen ||
+        _incoming != null ||
+        (!useSidebar && _selectedIndex == 2 && _chatContact != null);
+
     final mainContent = _incoming != null && !_videoCallOpen
         ? _IncomingCallView(
             call: _incoming!,
@@ -392,7 +397,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           )
         : _activeTool == 'learn'
         ? LearnIslScreen(onBack: _closeTool)
-        : _buildTabBody();
+        : _buildTabBody(splitPaneChat: useSidebar);
 
     return PopScope(
       canPop: canPopShell,
@@ -450,7 +455,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                       child: Column(
                         children: [
                           Expanded(child: mainContent),
-                          if (!_videoCallOpen && _incoming == null)
+                          if (!hideBottomNav)
                             _SignTalkBottomNav(
                               selectedIndex: _selectedIndex,
                               onSelected: _onTabSelected,
@@ -618,7 +623,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     });
   }
 
-  Widget _buildTabBody() {
+  Widget _buildTabBody({required bool splitPaneChat}) {
     return switch (_selectedIndex) {
       0 => HomeScreen(
         onSignToTextTap: _openSignToText,
@@ -630,19 +635,88 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         onLearnTap: _openLearn,
       ),
       1 => LogsScreen(onOpenConversation: _openContactConversation),
-      2 => _chatContact == null
-          ? ContactListScreen(onOpenContact: _openContactConversation)
-          : ConversationsScreen(
-              key: ValueKey('$_conversationsSession-$_chatContact'),
-              contactName: _chatContact!,
-              onOpenAudioCall: _openAudioCall,
-              onOpenVideoCall: _openVideoCall,
-              onBack: () => setState(() => _chatContact = null),
-              presence: _presence,
-            ),
+      2 => splitPaneChat
+          ? Row(
+              children: [
+                SizedBox(
+                  width: 310,
+                  child: ContactListScreen(
+                    selectedContactId: _chatContact,
+                    onOpenContact: _openContactConversation,
+                  ),
+                ),
+                const VerticalDivider(width: 1, color: SignTalkColors.border),
+                Expanded(
+                  child: _chatContact == null
+                      ? const _DesktopChatPlaceholder()
+                      : ConversationsScreen(
+                          key: ValueKey('$_conversationsSession-$_chatContact'),
+                          contactName: _chatContact!,
+                          showBackButton: false,
+                          onOpenAudioCall: _openAudioCall,
+                          onOpenVideoCall: _openVideoCall,
+                          onOpenSignToText: _openSignToText,
+                          onBack: () => setState(() => _chatContact = null),
+                          presence: _presence,
+                        ),
+                ),
+              ],
+            )
+          : (_chatContact == null
+                ? ContactListScreen(onOpenContact: _openContactConversation)
+                : ConversationsScreen(
+                    key: ValueKey('$_conversationsSession-$_chatContact'),
+                    contactName: _chatContact!,
+                    showBackButton: true,
+                    onOpenAudioCall: _openAudioCall,
+                    onOpenVideoCall: _openVideoCall,
+                    onOpenSignToText: _openSignToText,
+                    onBack: () => setState(() => _chatContact = null),
+                    presence: _presence,
+                  )),
       3 => SettingsScreen(permissionStatus: widget.permissionStatus),
       _ => _TabPlaceholder(title: _tabLabels[_selectedIndex]),
     };
+  }
+}
+
+class _DesktopChatPlaceholder extends StatelessWidget {
+  const _DesktopChatPlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: const Color(0xFFF5F6F8),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SignTalkLogo(size: 64, borderRadius: 16),
+              const SizedBox(height: 16),
+              const Text(
+                'Select a conversation',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: SignTalkColors.primaryText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Choose a connected contact on the left to chat, speak, translate signs, or start a video call.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: SignTalkColors.secondaryText,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

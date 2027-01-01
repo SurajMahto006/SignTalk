@@ -9,15 +9,21 @@ import '../../services/contacts/contact_item.dart';
 import '../../theme/sign_talk_colors.dart';
 
 class ContactListScreen extends StatefulWidget {
-  const ContactListScreen({super.key, required this.onOpenContact});
+  const ContactListScreen({
+    super.key,
+    required this.onOpenContact,
+    this.selectedContactId,
+  });
 
   final ValueChanged<String> onOpenContact;
+  final String? selectedContactId;
 
   @override
   State<ContactListScreen> createState() => _ContactListScreenState();
 }
 
 class _ContactListScreenState extends State<ContactListScreen> {
+  static const _brandBlue = Color(0xFF087BEA);
   String _query = '';
 
   @override
@@ -36,6 +42,8 @@ class _ContactListScreenState extends State<ContactListScreen> {
         final ownerId =
             scope.authService.currentUser?.userId ?? AuthService.demoUserId;
         final useCloud = contactsService != null && contactsService.isCloudBound;
+        final selectedClean =
+            widget.selectedContactId?.replaceAll('@', '').toLowerCase().trim();
 
         if (useCloud) {
           final q = _query.trim().toLowerCase().replaceAll('@', '');
@@ -45,93 +53,248 @@ class _ContactListScreenState extends State<ContactListScreen> {
                 c.username.toLowerCase().contains(q);
           }).toList();
 
-          return Column(
+          return DecoratedBox(
+            decoration: const BoxDecoration(color: Colors.white),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(context, ownerId, cloudBound: true),
+                _buildSearchField(),
+                const SizedBox(height: 8),
+                const Divider(height: 1, color: SignTalkColors.border),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              q.isEmpty
+                                  ? 'No connected contacts yet.\nUse Contacts to connect by @username.'
+                                  : 'No conversations matching "$q".',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: SignTalkColors.secondaryText,
+                                height: 1.4,
+                              ),
+                            ),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const Divider(
+                            height: 1,
+                            indent: 72,
+                            color: SignTalkColors.dividerLight,
+                          ),
+                          itemBuilder: (context, index) {
+                            final contact = filtered[index];
+                            final messages = scope.conversations.messagesFor(
+                              ownerId: ownerId,
+                              contactName: contact.username,
+                            );
+                            final preview = messages.isEmpty
+                                ? contact.presenceLabel()
+                                : messages.last.body;
+                            final timeText = messages.isEmpty
+                                ? ''
+                                : _shortTime(messages.last.createdAt.toLocal());
+                            final online = contact.isPresenceOnline();
+                            final hasPhoto =
+                                contact.photoUrl.trim().isNotEmpty;
+                            final isSelected = selectedClean != null &&
+                                selectedClean ==
+                                    contact.username.toLowerCase().trim();
+
+                            return Material(
+                              color: isSelected
+                                  ? const Color(0xFFEAF3FF)
+                                  : Colors.white,
+                              child: InkWell(
+                                onTap: () =>
+                                    widget.onOpenContact(contact.username),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 11,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Stack(
+                                        children: [
+                                          CircleAvatar(
+                                            radius: 23,
+                                            backgroundColor: _brandBlue,
+                                            foregroundImage: hasPhoto
+                                                ? NetworkImage(contact.photoUrl)
+                                                : null,
+                                            child: Text(
+                                              contact.name.trim().isEmpty
+                                                  ? '?'
+                                                  : contact.name
+                                                      .trim()[0]
+                                                      .toUpperCase(),
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          if (online)
+                                            Positioned(
+                                              right: 0,
+                                              bottom: 0,
+                                              child: Container(
+                                                width: 12,
+                                                height: 12,
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFF16A34A),
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: Colors.white,
+                                                    width: 2,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    contact.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      fontSize: 15.5,
+                                                      color: SignTalkColors
+                                                          .primaryText,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (timeText.isNotEmpty)
+                                                  Text(
+                                                    timeText,
+                                                    style: const TextStyle(
+                                                      fontSize: 11.5,
+                                                      color: SignTalkColors
+                                                          .secondaryText,
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              preview,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: online && messages.isEmpty
+                                                    ? const Color(0xFF16A34A)
+                                                    : SignTalkColors
+                                                        .secondaryText,
+                                                fontSize: 13.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        // Local demo / offline mode preserves Demo contact flows for unit & demo tests.
+        final contacts = ContactBook.matching(
+          scope.contacts.contactsFor(ownerId),
+          _query,
+        );
+
+        return DecoratedBox(
+          decoration: const BoxDecoration(color: Colors.white),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildHeader(context, ownerId, cloudBound: true),
+              _buildHeader(context, ownerId, cloudBound: false),
               _buildSearchField(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              const Divider(height: 1, color: SignTalkColors.border),
               Expanded(
-                child: filtered.isEmpty
+                child: contacts.isEmpty
                     ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            q.isEmpty
-                                ? 'No connected contacts yet. Send or accept a connection request in Contacts to start chatting.'
-                                : 'No connected contact matches that search.',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: SignTalkColors.secondaryText,
-                            ),
+                        child: Text(
+                          _query.trim().isEmpty
+                              ? 'No contacts yet. Add someone to start a chat.'
+                              : 'No contact matches that search.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: SignTalkColors.secondaryText,
                           ),
                         ),
                       )
                     : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        itemCount: contacts.length,
+                        separatorBuilder: (_, _) => const Divider(
+                          height: 1,
+                          indent: 72,
+                          color: SignTalkColors.dividerLight,
+                        ),
                         itemBuilder: (context, index) {
-                          final contact = filtered[index];
+                          final name = contacts[index];
                           final messages = scope.conversations.messagesFor(
                             ownerId: ownerId,
-                            contactName: contact.username,
+                            contactName: name,
                           );
                           final preview = messages.isEmpty
-                              ? contact.presenceLabel()
+                              ? 'No messages yet'
                               : messages.last.body;
-                          final online = contact.isPresenceOnline();
-                          final hasPhoto = contact.photoUrl.trim().isNotEmpty;
+                          final isSelected = selectedClean != null &&
+                              selectedClean == name.toLowerCase().trim();
 
                           return Material(
-                            color: SignTalkColors.card,
-                            borderRadius: BorderRadius.circular(16),
+                            color: isSelected
+                                ? const Color(0xFFEAF3FF)
+                                : Colors.white,
                             child: InkWell(
-                              borderRadius: BorderRadius.circular(16),
-                              onTap: () => widget.onOpenContact(contact.username),
+                              onTap: () => widget.onOpenContact(name),
                               child: Padding(
-                                padding: const EdgeInsets.all(14),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 11,
+                                ),
                                 child: Row(
                                   children: [
-                                    Stack(
-                                      children: [
-                                        CircleAvatar(
-                                          backgroundColor:
-                                              SignTalkColors.primaryBlue,
-                                          foregroundImage: hasPhoto
-                                              ? NetworkImage(contact.photoUrl)
-                                              : null,
-                                          child: Text(
-                                            contact.name.trim().isEmpty
-                                                ? '?'
-                                                : contact.name
-                                                    .trim()[0]
-                                                    .toUpperCase(),
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
+                                    CircleAvatar(
+                                      radius: 22,
+                                      backgroundColor: _brandBlue,
+                                      child: Text(
+                                        name.trim().isEmpty
+                                            ? '?'
+                                            : name.trim()[0].toUpperCase(),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
                                         ),
-                                        if (online)
-                                          Positioned(
-                                            right: 0,
-                                            bottom: 0,
-                                            child: Container(
-                                              width: 11,
-                                              height: 11,
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    SignTalkColors.successGreen,
-                                                shape: BoxShape.circle,
-                                                border: Border.all(
-                                                  color: Colors.white,
-                                                  width: 2,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
+                                      ),
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
@@ -139,46 +302,58 @@ class _ContactListScreenState extends State<ContactListScreen> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Row(
-                                            children: [
-                                              Flexible(
-                                                child: Text(
-                                                  contact.name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w800,
-                                                    fontSize: 16,
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                contact.displayHandle,
-                                                style: const TextStyle(
-                                                  fontSize: 12,
-                                                  color: SignTalkColors
-                                                      .primaryBlue,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
+                                          Text(
+                                            name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 15.5,
+                                              color: SignTalkColors.primaryText,
+                                            ),
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
                                             preview,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: online && messages.isEmpty
-                                                  ? const Color(0xFF0D9F76)
-                                                  : SignTalkColors
-                                                      .secondaryText,
-                                              fontSize: 13,
+                                            style: const TextStyle(
+                                              color:
+                                                  SignTalkColors.secondaryText,
+                                              fontSize: 13.5,
                                             ),
                                           ),
                                         ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Rename $name',
+                                      constraints: const BoxConstraints(
+                                        minWidth: 44,
+                                        minHeight: 44,
+                                      ),
+                                      onPressed: () => unawaited(
+                                        _renameContact(context, ownerId, name),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        size: 19,
+                                        color: SignTalkColors.secondaryText,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Remove $name',
+                                      constraints: const BoxConstraints(
+                                        minWidth: 44,
+                                        minHeight: 44,
+                                      ),
+                                      onPressed: () => unawaited(
+                                        _removeContact(context, ownerId, name),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.close,
+                                        size: 19,
+                                        color: SignTalkColors.secondaryText,
                                       ),
                                     ),
                                   ],
@@ -190,129 +365,23 @@ class _ContactListScreenState extends State<ContactListScreen> {
                       ),
               ),
             ],
-          );
-        }
-
-        // Local demo / offline mode preserves Demo contact flows for unit & demo tests.
-        final contacts = ContactBook.matching(
-          scope.contacts.contactsFor(ownerId),
-          _query,
-        );
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(context, ownerId, cloudBound: false),
-            _buildSearchField(),
-            const SizedBox(height: 12),
-            Expanded(
-              child: contacts.isEmpty
-                  ? Center(
-                      child: Text(
-                        _query.trim().isEmpty
-                            ? 'No contacts yet. Add someone to start a chat.'
-                            : 'No contact matches that search.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: SignTalkColors.secondaryText,
-                        ),
-                      ),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      itemCount: contacts.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 10),
-                      itemBuilder: (context, index) {
-                        final name = contacts[index];
-                        final messages = scope.conversations.messagesFor(
-                          ownerId: ownerId,
-                          contactName: name,
-                        );
-                        final preview = messages.isEmpty
-                            ? 'No messages yet'
-                            : messages.last.body;
-                        return Material(
-                          color: SignTalkColors.card,
-                          borderRadius: BorderRadius.circular(16),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => widget.onOpenContact(name),
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    backgroundColor: SignTalkColors.primaryBlue,
-                                    child: Text(
-                                      name.trim().isEmpty
-                                          ? '?'
-                                          : name.trim()[0].toUpperCase(),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 16,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          preview,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: SignTalkColors.secondaryText,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Rename $name',
-                                    onPressed: () => unawaited(
-                                      _renameContact(context, ownerId, name),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.edit_outlined,
-                                      color: SignTalkColors.secondaryText,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Remove $name',
-                                    onPressed: () => unawaited(
-                                      _removeContact(context, ownerId, name),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.close,
-                                      color: SignTalkColors.secondaryText,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
+          ),
         );
       },
     );
+  }
+
+  String _shortTime(DateTime time) {
+    final now = DateTime.now();
+    if (!DateUtils.isSameDay(time, now)) {
+      return '${time.day}/${time.month}';
+    }
+    final hour = time.hour > 12
+        ? time.hour - 12
+        : (time.hour == 0 ? 12 : time.hour);
+    final minute = time.minute.toString().padLeft(2, '0');
+    final suffix = time.hour >= 12 ? 'PM' : 'AM';
+    return '$hour:$minute $suffix';
   }
 
   Widget _buildHeader(
@@ -321,49 +390,42 @@ class _ContactListScreenState extends State<ContactListScreen> {
     required bool cloudBound,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 4),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Chats',
-                  style: TextStyle(
-                    fontSize: 24,
-                    height: 1.1,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                    color: SignTalkColors.primaryText,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  'Open a chat, then tap video to call.',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: SignTalkColors.secondaryText,
-                  ),
-                ),
-              ],
+            child: Text(
+              'Chats',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+                color: SignTalkColors.primaryText,
+              ),
             ),
           ),
-          Material(
-            color: SignTalkColors.primaryBlue,
-            shape: const CircleBorder(),
-            child: InkWell(
-              onTap: () => unawaited(
-                cloudBound
-                    ? _sendRequestDialog(context)
-                    : _addContact(context, ownerId),
-              ),
-              customBorder: const CircleBorder(),
-              child: const SizedBox(
-                width: 48,
-                height: 48,
-                child: Icon(Icons.person_add_alt_1, color: Colors.white),
+          Semantics(
+            button: true,
+            label: cloudBound ? 'Connect by username' : 'Add a person',
+            child: Material(
+              color: const Color(0xFFEAF3FF),
+              shape: const CircleBorder(),
+              child: InkWell(
+                onTap: () => unawaited(
+                  cloudBound
+                      ? _sendRequestDialog(context)
+                      : _addContact(context, ownerId),
+                ),
+                customBorder: const CircleBorder(),
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(
+                    Icons.person_add_alt_1_outlined,
+                    color: _brandBlue,
+                    size: 21,
+                  ),
+                ),
               ),
             ),
           ),
@@ -374,13 +436,31 @@ class _ContactListScreenState extends State<ContactListScreen> {
 
   Widget _buildSearchField() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
       child: TextField(
         onChanged: (value) => setState(() => _query = value),
-        decoration: const InputDecoration(
-          hintText: 'Search contacts',
-          prefixIcon: Icon(Icons.search),
+        decoration: InputDecoration(
+          hintText: 'Search chats',
+          hintStyle: const TextStyle(
+            fontSize: 14,
+            color: SignTalkColors.secondaryText,
+          ),
+          prefixIcon: const Icon(
+            Icons.search,
+            size: 20,
+            color: SignTalkColors.secondaryText,
+          ),
+          filled: true,
+          fillColor: const Color(0xFFF5F6F8),
           isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 10,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
         ),
       ),
     );
