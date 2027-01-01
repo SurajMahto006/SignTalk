@@ -32,6 +32,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // 3. User is authenticated and enters main shell
-    expect(find.text('Communication,\nwithout barriers.'), findsOneWidget);
+    expect(find.text('Hello, Demo!'), findsOneWidget);
+    expect(find.text('Start a Conversation'), findsOneWidget);
+    expect(find.text('Find by Username'), findsOneWidget);
   });
 }

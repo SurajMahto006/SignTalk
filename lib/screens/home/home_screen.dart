@@ -30,161 +30,123 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = SignTalkScope.authOf(context).currentUser;
-    final name = user?.name.trim().split(RegExp(r'\s+')).first ?? 'User';
+    final contactsService = SignTalkScope.of(context).contactsService;
+    final rawName = user?.name.trim() ?? '';
+    final firstName =
+        rawName.isEmpty ? 'User' : rawName.split(RegExp(r'\s+')).first;
+    final userHandle = (user?.userId ?? '').trim().isNotEmpty
+        ? '@${user!.userId.trim()}'
+        : '';
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final isTabletOrDesktop = width >= 700;
-        final isCompactPhone = width < 360;
-        final horizontalPad = isTabletOrDesktop
-            ? 24.0
-            : (isCompactPhone ? 12.0 : 16.0);
+    Widget buildWithCounts(int pendingCount, int savedCount) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+          final isCompactPhone = width < 360;
+          final isDesktop = width >= 880;
+          final isTablet = width >= 600 && width < 880;
+          final horizontalPad = isDesktop
+              ? 24.0
+              : (isTablet ? 20.0 : (isCompactPhone ? 12.0 : 16.0));
+          final verticalGap = isCompactPhone ? 14.0 : 18.0;
 
-        return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-            _HomeHeader(
-              compact: isCompactPhone,
-              onProfileTap: onProfileTap,
-              onNotificationsTap: () => unawaited(showNoticeSheet(context)),
+          final openContactsAction = onOpenContacts ?? onOpenConversations;
+          final openLogsAction = onOpenLogs ?? onOpenConversations;
+          final openLearnAction = onLearnTap ?? onSignToTextTap;
+          final openSettingsAction = onProfileTap ?? onOpenConversations;
+
+          return SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPad,
+              isDesktop ? 16 : 10,
+              horizontalPad,
+              24,
             ),
-            SizedBox(height: isCompactPhone ? 12 : 16),
-            if (isTabletOrDesktop)
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: _HeroBanner(
-                        userName: name,
-                        compact: false,
-                        onStartConversation: onOpenConversations,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      flex: 2,
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: _FindByUsernameCard(
-                              compact: false,
-                              onOpenContacts:
-                                  onOpenContacts ?? onOpenConversations,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _ConversationCard(onTap: onOpenConversations),
-                        ],
-                      ),
-                    ),
-                  ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _HomeTopBar(
+                  compact: isCompactPhone,
+                  userHandle: userHandle,
+                  onProfileTap: onProfileTap,
+                  onNotificationsTap: () => unawaited(showNoticeSheet(context)),
                 ),
-              )
-            else ...[
-              _HeroBanner(
-                userName: name,
-                compact: isCompactPhone,
-                onStartConversation: onOpenConversations,
-              ),
-              const SizedBox(height: 12),
-              _FindByUsernameCard(
-                compact: isCompactPhone,
-                onOpenContacts: onOpenContacts ?? onOpenConversations,
-              ),
-            ],
-            SizedBox(height: isCompactPhone ? 18 : 22),
-            _SectionHeading(
-              title: 'Translation & Chat Tools',
-              actionLabel: 'See all',
-              onAction: onSignToTextTap,
-            ),
-            const SizedBox(height: 10),
-            if (width >= 560)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: _ToolCard(
-                      title: 'Sign to Text',
-                      subtitle:
-                          'Translate ISL gestures into text in real time.',
-                      icon: Icons.back_hand_outlined,
-                      color: SignTalkColors.primaryBlue,
-                      tint: SignTalkColors.blueTint,
-                      onTap: onSignToTextTap,
-                    ),
+                SizedBox(height: isCompactPhone ? 14 : 18),
+                if (isDesktop)
+                  _DesktopDashboardBody(
+                    firstName: firstName,
+                    userHandle: userHandle,
+                    pendingCount: pendingCount,
+                    savedCount: savedCount,
+                    textScale: textScale,
+                    onStartConversation: onOpenConversations,
+                    onOpenContacts: openContactsAction,
+                    onSignToTextTap: onSignToTextTap,
+                    onSpeechToTextTap: onSpeechToTextTap,
+                    onOpenLogs: openLogsAction,
+                    onLearnTap: openLearnAction,
+                    onSettingsTap: openSettingsAction,
+                  )
+                else if (isTablet)
+                  _TabletDashboardBody(
+                    firstName: firstName,
+                    pendingCount: pendingCount,
+                    textScale: textScale,
+                    onStartConversation: onOpenConversations,
+                    onOpenContacts: openContactsAction,
+                    onSignToTextTap: onSignToTextTap,
+                    onSpeechToTextTap: onSpeechToTextTap,
+                    onOpenLogs: openLogsAction,
+                    onLearnTap: openLearnAction,
+                    onSettingsTap: openSettingsAction,
+                  )
+                else
+                  _MobileDashboardBody(
+                    width: width,
+                    compact: isCompactPhone,
+                    firstName: firstName,
+                    pendingCount: pendingCount,
+                    textScale: textScale,
+                    verticalGap: verticalGap,
+                    onStartConversation: onOpenConversations,
+                    onOpenContacts: openContactsAction,
+                    onSignToTextTap: onSignToTextTap,
+                    onSpeechToTextTap: onSpeechToTextTap,
+                    onOpenLogs: openLogsAction,
+                    onLearnTap: openLearnAction,
+                    onSettingsTap: openSettingsAction,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _ToolCard(
-                      title: 'Speech to Text',
-                      subtitle: 'Dictate and edit live captions in real time.',
-                      icon: Icons.mic_none_outlined,
-                      color: const Color(0xFF0D9F76),
-                      tint: const Color(0xFFE8FAF4),
-                      onTap: onSpeechToTextTap,
-                    ),
-                  ),
-                ],
-              )
-            else ...[
-              _ToolCard(
-                title: 'Sign to Text',
-                subtitle: 'Translate ISL gestures into text in real time.',
-                icon: Icons.back_hand_outlined,
-                color: SignTalkColors.primaryBlue,
-                tint: SignTalkColors.blueTint,
-                onTap: onSignToTextTap,
-              ),
-              const SizedBox(height: 10),
-              _ToolCard(
-                title: 'Speech to Text',
-                subtitle: 'Dictate and edit live captions in real time.',
-                icon: Icons.mic_none_outlined,
-                color: const Color(0xFF0D9F76),
-                tint: const Color(0xFFE8FAF4),
-                onTap: onSpeechToTextTap,
-              ),
-            ],
-            if (!isTabletOrDesktop) ...[
-              const SizedBox(height: 10),
-              _ConversationCard(onTap: onOpenConversations),
-            ],
-            SizedBox(height: isCompactPhone ? 18 : 22),
-            _SectionHeading(
-              title: 'Quick Actions',
-              actionLabel: 'Settings',
-              onAction: onProfileTap,
+              ],
             ),
-            const SizedBox(height: 10),
-            _QuickActions(
-              columns: width >= 580 ? 4 : 2,
-              onContacts: onOpenContacts ?? onOpenConversations,
-              onHistory: onOpenLogs ?? onOpenConversations,
-              onLearn: onLearnTap ?? onSignToTextTap,
-              onSettings: onProfileTap ?? onOpenConversations,
-            ),
-          ],
-          ),
-        );
-      },
+          );
+        },
+      );
+    }
+
+    if (contactsService == null) {
+      return buildWithCounts(0, 0);
+    }
+    return ListenableBuilder(
+      listenable: contactsService,
+      builder: (context, _) => buildWithCounts(
+        contactsService.pendingIncomingCount,
+        contactsService.savedContacts.length,
+      ),
     );
   }
 }
 
-class _HomeHeader extends StatelessWidget {
-  const _HomeHeader({
+class _HomeTopBar extends StatelessWidget {
+  const _HomeTopBar({
     required this.compact,
+    required this.userHandle,
     required this.onProfileTap,
     required this.onNotificationsTap,
   });
 
   final bool compact;
+  final String userHandle;
   final VoidCallback? onProfileTap;
   final VoidCallback onNotificationsTap;
 
@@ -195,8 +157,8 @@ class _HomeHeader extends StatelessWidget {
     return Row(
       children: [
         SignTalkLogo(
-          size: compact ? 38 : 44,
-          borderRadius: 11,
+          size: compact ? 36 : 42,
+          borderRadius: 10,
           padding: 2,
         ),
         SizedBox(width: compact ? 8 : 10),
@@ -209,17 +171,19 @@ class _HomeHeader extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: compact ? 20 : 22,
+                  fontSize: compact ? 19 : 21,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
+                  letterSpacing: -0.4,
                   color: SignTalkColors.primaryText,
                 ),
               ),
-              const Text(
-                'ISL, speech & video calls',
+              Text(
+                userHandle.isNotEmpty
+                    ? userHandle
+                    : 'ISL, speech & video calls',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
                   color: SignTalkColors.secondaryText,
@@ -252,6 +216,7 @@ class _HomeHeader extends StatelessWidget {
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w700,
+                      fontSize: 14,
                     ),
                   ),
                 ),
@@ -302,81 +267,741 @@ class _RoundIconButton extends StatelessWidget {
   }
 }
 
-class _HeroBanner extends StatelessWidget {
-  const _HeroBanner({
-    required this.userName,
+class _MobileDashboardBody extends StatelessWidget {
+  const _MobileDashboardBody({
+    required this.width,
     required this.compact,
+    required this.firstName,
+    required this.pendingCount,
+    required this.textScale,
+    required this.verticalGap,
     required this.onStartConversation,
+    required this.onOpenContacts,
+    required this.onSignToTextTap,
+    required this.onSpeechToTextTap,
+    required this.onOpenLogs,
+    required this.onLearnTap,
+    required this.onSettingsTap,
   });
 
-  final String userName;
+  final double width;
   final bool compact;
+  final String firstName;
+  final int pendingCount;
+  final double textScale;
+  final double verticalGap;
   final VoidCallback onStartConversation;
+  final VoidCallback onOpenContacts;
+  final VoidCallback onSignToTextTap;
+  final VoidCallback onSpeechToTextTap;
+  final VoidCallback onOpenLogs;
+  final VoidCallback onLearnTap;
+  final VoidCallback onSettingsTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final twoColActions = width >= 350 && textScale <= 1.35;
+    final twoColTools = width >= 520 && textScale <= 1.25;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _GreetingBlock(
+          firstName: firstName,
+          supporting: 'Ready to sign, speak, or start a video call.',
+          compact: compact,
+        ),
+        const SizedBox(height: 14),
+        _PrimaryConversationButton(onTap: onStartConversation),
+        const SizedBox(height: 10),
+        _FindPeopleRow(
+          pendingCount: pendingCount,
+          onTap: onOpenContacts,
+        ),
+        SizedBox(height: verticalGap),
+        _SectionHeading(
+          title: 'Communication Tools',
+          actionLabel: 'Sign camera',
+          onAction: onSignToTextTap,
+        ),
+        const SizedBox(height: 10),
+        if (twoColTools)
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _ToolCard(
+                    title: 'Sign to Text',
+                    subtitle: 'Translate ISL gestures with your camera.',
+                    icon: Icons.back_hand_outlined,
+                    color: SignTalkColors.primaryBlue,
+                    tint: SignTalkColors.blueTint,
+                    onTap: onSignToTextTap,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ToolCard(
+                    title: 'Speech to Text',
+                    subtitle: 'Dictate voice into readable captions.',
+                    icon: Icons.mic_none_outlined,
+                    color: const Color(0xFF0D9F76),
+                    tint: const Color(0xFFE8FAF4),
+                    onTap: onSpeechToTextTap,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else ...[
+          _ToolCard(
+            title: 'Sign to Text',
+            subtitle: 'Translate ISL gestures with your camera.',
+            icon: Icons.back_hand_outlined,
+            color: SignTalkColors.primaryBlue,
+            tint: SignTalkColors.blueTint,
+            onTap: onSignToTextTap,
+          ),
+          const SizedBox(height: 10),
+          _ToolCard(
+            title: 'Speech to Text',
+            subtitle: 'Dictate voice into readable captions.',
+            icon: Icons.mic_none_outlined,
+            color: const Color(0xFF0D9F76),
+            tint: const Color(0xFFE8FAF4),
+            onTap: onSpeechToTextTap,
+          ),
+        ],
+        SizedBox(height: verticalGap),
+        _SectionHeading(
+          title: 'Shortcuts',
+          actionLabel: 'Settings',
+          onAction: onSettingsTap,
+        ),
+        const SizedBox(height: 10),
+        _QuickActionsGrid(
+          columns: twoColActions ? 2 : 1,
+          onContacts: onOpenContacts,
+          onHistory: onOpenLogs,
+          onLearn: onLearnTap,
+          onSettings: onSettingsTap,
+        ),
+      ],
+    );
+  }
+}
+
+class _TabletDashboardBody extends StatelessWidget {
+  const _TabletDashboardBody({
+    required this.firstName,
+    required this.pendingCount,
+    required this.textScale,
+    required this.onStartConversation,
+    required this.onOpenContacts,
+    required this.onSignToTextTap,
+    required this.onSpeechToTextTap,
+    required this.onOpenLogs,
+    required this.onLearnTap,
+    required this.onSettingsTap,
+  });
+
+  final String firstName;
+  final int pendingCount;
+  final double textScale;
+  final VoidCallback onStartConversation;
+  final VoidCallback onOpenContacts;
+  final VoidCallback onSignToTextTap;
+  final VoidCallback onSpeechToTextTap;
+  final VoidCallback onOpenLogs;
+  final VoidCallback onLearnTap;
+  final VoidCallback onSettingsTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _WorkspaceWelcomeStrip(
+          firstName: firstName,
+          supporting:
+              'Connect with sign language, live speech captions, and video calls.',
+          pendingCount: pendingCount,
+          onStartConversation: onStartConversation,
+          onOpenContacts: onOpenContacts,
+        ),
+        const SizedBox(height: 20),
+        _SectionHeading(
+          title: 'Communication Tools',
+          actionLabel: 'Sign camera',
+          onAction: onSignToTextTap,
+        ),
+        const SizedBox(height: 10),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: _ToolCard(
+                  title: 'Sign to Text',
+                  subtitle: 'Translate ISL gestures with your camera.',
+                  icon: Icons.back_hand_outlined,
+                  color: SignTalkColors.primaryBlue,
+                  tint: SignTalkColors.blueTint,
+                  onTap: onSignToTextTap,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _ToolCard(
+                  title: 'Speech to Text',
+                  subtitle: 'Dictate voice into readable captions.',
+                  icon: Icons.mic_none_outlined,
+                  color: const Color(0xFF0D9F76),
+                  tint: const Color(0xFFE8FAF4),
+                  onTap: onSpeechToTextTap,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        _SectionHeading(
+          title: 'Workspace Shortcuts',
+          actionLabel: 'Settings',
+          onAction: onSettingsTap,
+        ),
+        const SizedBox(height: 10),
+        _QuickActionsGrid(
+          columns: textScale <= 1.25 ? 4 : 2,
+          onContacts: onOpenContacts,
+          onHistory: onOpenLogs,
+          onLearn: onLearnTap,
+          onSettings: onSettingsTap,
+        ),
+      ],
+    );
+  }
+}
+
+class _DesktopDashboardBody extends StatelessWidget {
+  const _DesktopDashboardBody({
+    required this.firstName,
+    required this.userHandle,
+    required this.pendingCount,
+    required this.savedCount,
+    required this.textScale,
+    required this.onStartConversation,
+    required this.onOpenContacts,
+    required this.onSignToTextTap,
+    required this.onSpeechToTextTap,
+    required this.onOpenLogs,
+    required this.onLearnTap,
+    required this.onSettingsTap,
+  });
+
+  final String firstName;
+  final String userHandle;
+  final int pendingCount;
+  final int savedCount;
+  final double textScale;
+  final VoidCallback onStartConversation;
+  final VoidCallback onOpenContacts;
+  final VoidCallback onSignToTextTap;
+  final VoidCallback onSpeechToTextTap;
+  final VoidCallback onOpenLogs;
+  final VoidCallback onLearnTap;
+  final VoidCallback onSettingsTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _WorkspaceWelcomeStrip(
+          firstName: firstName,
+          supporting:
+              'Connect across devices using Indian Sign Language recognition, live speech captions, and real-time calls.',
+          pendingCount: pendingCount,
+          onStartConversation: onStartConversation,
+          onOpenContacts: onOpenContacts,
+        ),
+        const SizedBox(height: 22),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 7,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _SectionHeading(
+                    title: 'Communication Tools',
+                    actionLabel: 'Open Sign to Text',
+                    onAction: onSignToTextTap,
+                  ),
+                  const SizedBox(height: 10),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _ToolCard(
+                            title: 'Sign to Text',
+                            subtitle:
+                                'Translate live ISL hand and pose gestures into captions.',
+                            icon: Icons.back_hand_outlined,
+                            color: SignTalkColors.primaryBlue,
+                            tint: SignTalkColors.blueTint,
+                            onTap: onSignToTextTap,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _ToolCard(
+                            title: 'Speech to Text',
+                            subtitle:
+                                'Transcribe spoken audio and send edited text.',
+                            icon: Icons.mic_none_outlined,
+                            color: const Color(0xFF0D9F76),
+                            tint: const Color(0xFFE8FAF4),
+                            onTap: onSpeechToTextTap,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  _SectionHeading(
+                    title: 'Practice & History',
+                    actionLabel: 'Settings',
+                    onAction: onSettingsTap,
+                  ),
+                  const SizedBox(height: 10),
+                  _QuickActionsGrid(
+                    columns: textScale <= 1.25 ? 4 : 2,
+                    onContacts: onOpenContacts,
+                    onHistory: onOpenLogs,
+                    onLearn: onLearnTap,
+                    onSettings: onSettingsTap,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 18),
+            Expanded(
+              flex: 4,
+              child: _DesktopConnectionsPanel(
+                userHandle: userHandle,
+                savedCount: savedCount,
+                pendingCount: pendingCount,
+                onOpenContacts: onOpenContacts,
+                onOpenChats: onStartConversation,
+                onOpenSettings: onSettingsTap,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _GreetingBlock extends StatelessWidget {
+  const _GreetingBlock({
+    required this.firstName,
+    required this.supporting,
+    required this.compact,
+  });
+
+  final String firstName;
+  final String supporting;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Hello, $firstName!',
+          style: TextStyle(
+            fontSize: compact ? 21 : 24,
+            fontWeight: FontWeight.w800,
+            height: 1.18,
+            letterSpacing: -0.4,
+            color: SignTalkColors.primaryText,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          supporting,
+          style: const TextStyle(
+            fontSize: 13.5,
+            height: 1.38,
+            color: SignTalkColors.secondaryText,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WorkspaceWelcomeStrip extends StatelessWidget {
+  const _WorkspaceWelcomeStrip({
+    required this.firstName,
+    required this.supporting,
+    required this.pendingCount,
+    required this.onStartConversation,
+    required this.onOpenContacts,
+  });
+
+  final String firstName;
+  final String supporting;
+  final int pendingCount;
+  final VoidCallback onStartConversation;
+  final VoidCallback onOpenContacts;
+
+  @override
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stackActions = constraints.maxWidth < 740 || textScale > 1.2;
+
+        final greetingColumn = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Hello, $firstName!',
+              style: const TextStyle(
+                fontSize: 25,
+                fontWeight: FontWeight.w800,
+                height: 1.18,
+                letterSpacing: -0.4,
+                color: SignTalkColors.primaryText,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              supporting,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.4,
+                color: SignTalkColors.secondaryText,
+              ),
+            ),
+          ],
+        );
+
+        final actionsWrap = Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          alignment: stackActions ? WrapAlignment.start : WrapAlignment.end,
+          children: [
+            FilledButton.icon(
+              onPressed: onStartConversation,
+              icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+              label: const Text('Start a Conversation'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF087BEA),
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: onOpenContacts,
+              icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Flexible(child: Text('Find by Username')),
+                  if (pendingCount > 0) ...[
+                    const SizedBox(width: 6),
+                    _PendingBadge(count: pendingCount),
+                  ],
+                ],
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: SignTalkColors.primaryText,
+                side: const BorderSide(color: SignTalkColors.border),
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        );
+
+        return Container(
+          decoration: BoxDecoration(
+            color: SignTalkColors.card,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: SignTalkColors.border),
+          ),
+          padding: const EdgeInsets.all(20),
+          child: stackActions
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    greetingColumn,
+                    const SizedBox(height: 16),
+                    actionsWrap,
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(flex: 5, child: greetingColumn),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      flex: 5,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: actionsWrap,
+                      ),
+                    ),
+                  ],
+                ),
+        );
+      },
+    );
+  }
+}
+
+class _PrimaryConversationButton extends StatelessWidget {
+  const _PrimaryConversationButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      onPressed: onTap,
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFF087BEA),
+        foregroundColor: Colors.white,
+        minimumSize: const Size(double.infinity, 52),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.chat_bubble_outline_rounded, size: 20),
+          SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Start a Conversation',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                SizedBox(height: 1),
+                Text(
+                  'Open chats, captions, and video calls',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w400,
+                    color: Color(0xFFE0EEFF),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Icon(Icons.arrow_forward_rounded, size: 19),
+        ],
+      ),
+    );
+  }
+}
+
+class _FindPeopleRow extends StatelessWidget {
+  const _FindPeopleRow({
+    required this.pendingCount,
+    required this.onTap,
+  });
+
+  final int pendingCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: SignTalkColors.card,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 54),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: SignTalkColors.border),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: SignTalkColors.blueTint,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.person_add_alt_1_rounded,
+                  color: SignTalkColors.primaryBlue,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Text(
+                          'Find by Username',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: SignTalkColors.primaryText,
+                          ),
+                        ),
+                        if (pendingCount > 0) _PendingBadge(count: pendingCount),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Add a connection by @username',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: SignTalkColors.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: SignTalkColors.chevron,
+                size: 22,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopConnectionsPanel extends StatelessWidget {
+  const _DesktopConnectionsPanel({
+    required this.userHandle,
+    required this.savedCount,
+    required this.pendingCount,
+    required this.onOpenContacts,
+    required this.onOpenChats,
+    required this.onOpenSettings,
+  });
+
+  final String userHandle;
+  final int savedCount;
+  final int pendingCount;
+  final VoidCallback onOpenContacts;
+  final VoidCallback onOpenChats;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1D4ED8),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF1E40AF)),
+        color: SignTalkColors.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: SignTalkColors.border),
       ),
-      padding: EdgeInsets.all(compact ? 16 : 20),
+      padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          Row(
             children: [
-              Text(
-                'Welcome back, $userName',
-                style: const TextStyle(
-                  color: Color(0xFFDBEAFE),
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+              const Expanded(
+                child: Text(
+                  'People & Account',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: SignTalkColors.primaryText,
+                  ),
                 ),
               ),
-              SizedBox(height: compact ? 6 : 8),
-              Text(
-                'Communication,\nwithout barriers.',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: compact ? 22 : 26,
-                  height: 1.15,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Use sign language, speech, and text to connect across devices.',
-                style: TextStyle(
-                  color: Color(0xFFEFF6FF),
-                  height: 1.38,
-                  fontSize: 13.5,
-                ),
-              ),
+              if (pendingCount > 0) _PendingBadge(count: pendingCount),
             ],
           ),
-          SizedBox(height: compact ? 14 : 16),
-          FilledButton.icon(
-            onPressed: onStartConversation,
-            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
-            label: const Text('Connect now'),
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF1D4ED8),
-              minimumSize: const Size(0, 44),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              textStyle: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-              ),
+          const SizedBox(height: 6),
+          Text(
+            userHandle.isNotEmpty
+                ? 'Signed in as $userHandle'
+                : 'Manage contacts and device settings',
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: SignTalkColors.secondaryText,
             ),
+          ),
+          const SizedBox(height: 14),
+          const Divider(height: 1, color: SignTalkColors.border),
+          const SizedBox(height: 12),
+          _PanelRowButton(
+            icon: Icons.people_outline_rounded,
+            title: 'Connected people',
+            subtitle: savedCount > 0
+                ? '$savedCount connected'
+                : 'Search @username to connect',
+            onTap: onOpenContacts,
+          ),
+          const SizedBox(height: 8),
+          _PanelRowButton(
+            icon: Icons.video_call_outlined,
+            title: 'Calls & messages',
+            subtitle: 'Open live chat or start a call',
+            onTap: onOpenChats,
+          ),
+          const SizedBox(height: 8),
+          _PanelRowButton(
+            icon: Icons.tune_rounded,
+            title: 'Accessibility & captions',
+            subtitle: 'Configure voice speed and captions',
+            onTap: onOpenSettings,
           ),
         ],
       ),
@@ -384,124 +1009,88 @@ class _HeroBanner extends StatelessWidget {
   }
 }
 
-class _FindByUsernameCard extends StatelessWidget {
-  const _FindByUsernameCard({
-    required this.compact,
-    required this.onOpenContacts,
+class _PanelRowButton extends StatelessWidget {
+  const _PanelRowButton({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
   });
 
-  final bool compact;
-  final VoidCallback onOpenContacts;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    int pendingCount = 0;
-    try {
-      pendingCount = SignTalkScope.contactsOf(context).pendingIncomingCount;
-    } catch (_) {}
-
     return Material(
-      color: SignTalkColors.card,
-      borderRadius: BorderRadius.circular(16),
+      color: const Color(0xFFF8FAFC),
+      borderRadius: BorderRadius.circular(10),
       child: InkWell(
-        onTap: onOpenContacts,
-        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
         child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: SignTalkColors.border),
-          ),
-          padding: EdgeInsets.all(compact ? 14 : 16),
+          constraints: const BoxConstraints(minHeight: 52),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: SignTalkColors.blueTint,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.person_add_alt_1_rounded,
-                  color: SignTalkColors.primaryBlue,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
+              Icon(icon, size: 20, color: SignTalkColors.primaryBlue),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        const Text(
-                          'Find by Username',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: SignTalkColors.primaryText,
-                          ),
-                        ),
-                        if (pendingCount > 0)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: SignTalkColors.callRed,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '$pendingCount pending',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                      ],
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: SignTalkColors.primaryText,
+                      ),
                     ),
-                    const SizedBox(height: 3),
-                    const Text(
-                      'Send a request using an exact @username to chat and call.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.35,
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
                         color: SignTalkColors.secondaryText,
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: SignTalkColors.blueTint,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: SignTalkColors.tintBlueBorder),
-                ),
-                child: const Text(
-                  'Find',
-                  style: TextStyle(
-                    color: SignTalkColors.primaryBlue,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: SignTalkColors.chevron,
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PendingBadge extends StatelessWidget {
+  const _PendingBadge({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: SignTalkColors.callRed,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        '$count pending',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
@@ -521,34 +1110,46 @@ class _SectionHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              color: SignTalkColors.primaryText,
-            ),
-          ),
+    final titleWidget = Text(
+      title,
+      style: const TextStyle(
+        fontSize: 16.5,
+        fontWeight: FontWeight.w800,
+        color: SignTalkColors.primaryText,
+      ),
+    );
+    final actionWidget = TextButton.icon(
+      onPressed: onAction,
+      iconAlignment: IconAlignment.end,
+      icon: const Icon(Icons.chevron_right_rounded, size: 18),
+      label: Text(actionLabel),
+      style: TextButton.styleFrom(
+        foregroundColor: SignTalkColors.primaryBlue,
+        minimumSize: const Size(48, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        textStyle: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
         ),
-        TextButton.icon(
-          onPressed: onAction,
-          iconAlignment: IconAlignment.end,
-          icon: const Icon(Icons.chevron_right_rounded, size: 18),
-          label: Text(actionLabel),
-          style: TextButton.styleFrom(
-            foregroundColor: SignTalkColors.primaryBlue,
-            minimumSize: const Size(48, 40),
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            textStyle: const TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      ],
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        if (constraints.maxWidth < 340 && textScale > 1.2) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [titleWidget, actionWidget],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: titleWidget),
+            actionWidget,
+          ],
+        );
+      },
     );
   }
 }
@@ -573,37 +1174,39 @@ class _ToolCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
+      color: SignTalkColors.card,
+      borderRadius: BorderRadius.circular(12),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 72),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(color: SignTalkColors.border),
           ),
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
               Container(
-                width: 48,
-                height: 48,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   color: tint,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: color, size: 24),
+                child: Icon(icon, color: color, size: 22),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
                       title,
                       style: const TextStyle(
-                        fontSize: 15.5,
+                        fontSize: 15,
                         fontWeight: FontWeight.w700,
                         color: SignTalkColors.primaryText,
                       ),
@@ -629,80 +1232,8 @@ class _ToolCard extends StatelessWidget {
   }
 }
 
-class _ConversationCard extends StatelessWidget {
-  const _ConversationCard({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: SignTalkColors.border),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-          child: Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: SignTalkColors.speechPurpleBg,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  color: SignTalkColors.speechPurple,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Start a Conversation',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: SignTalkColors.primaryText,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Chat and call connected users with text, voice, or signs.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.35,
-                        color: SignTalkColors.secondaryText,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.chevron_right_rounded,
-                color: SignTalkColors.speechPurple,
-                size: 22,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _QuickActions extends StatelessWidget {
-  const _QuickActions({
+class _QuickActionsGrid extends StatelessWidget {
+  const _QuickActionsGrid({
     required this.columns,
     required this.onContacts,
     required this.onHistory,
@@ -720,51 +1251,54 @@ class _QuickActions extends StatelessWidget {
   Widget build(BuildContext context) {
     final actions = [
       (
-        Icons.people_alt_outlined,
-        'Contacts',
-        'Requests & saved people',
-        onContacts,
-        SignTalkColors.blueTint,
+        icon: Icons.people_alt_outlined,
+        title: 'Contacts',
+        subtitle: 'Requests & saved people',
+        onTap: onContacts,
+        tint: SignTalkColors.blueTint,
       ),
       (
-        Icons.history_rounded,
-        'History',
-        'Calls & chats',
-        onHistory,
-        SignTalkColors.speechPurpleBg,
+        icon: Icons.history_rounded,
+        title: 'History',
+        subtitle: 'Calls & transcripts',
+        onTap: onHistory,
+        tint: SignTalkColors.speechPurpleBg,
       ),
       (
-        Icons.menu_book_outlined,
-        'Learn ISL',
-        'Sign clips & reference',
-        onLearn,
-        const Color(0xFFFFF4E5),
+        icon: Icons.menu_book_outlined,
+        title: 'Learn ISL',
+        subtitle: 'Sign clips & reference',
+        onTap: onLearn,
+        tint: const Color(0xFFFFF4E5),
       ),
       (
-        Icons.settings_outlined,
-        'Settings',
-        'Accessibility & account',
-        onSettings,
-        const Color(0xFFF1F5F9),
+        icon: Icons.settings_outlined,
+        title: 'Settings',
+        subtitle: 'Accessibility & account',
+        onTap: onSettings,
+        tint: const Color(0xFFF1F5F9),
       ),
     ];
 
-    Widget buildCard(({
-      IconData icon,
-      String title,
-      String subtitle,
-      VoidCallback onTap,
-      Color tint,
-    }) item) {
+    Widget buildCard(
+      ({
+        IconData icon,
+        String title,
+        String subtitle,
+        VoidCallback onTap,
+        Color tint,
+      }) item,
+    ) {
       return Material(
         color: SignTalkColors.card,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
           onTap: item.onTap,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           child: Container(
+            constraints: const BoxConstraints(minHeight: 84),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: SignTalkColors.border),
             ),
             padding: const EdgeInsets.all(12),
@@ -773,19 +1307,19 @@ class _QuickActions extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Container(
-                  width: 36,
-                  height: 36,
+                  width: 34,
+                  height: 34,
                   decoration: BoxDecoration(
                     color: item.tint,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Icon(
                     item.icon,
                     color: SignTalkColors.primaryBlue,
-                    size: 19,
+                    size: 18,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Text(
                   item.title,
                   style: const TextStyle(
@@ -797,10 +1331,8 @@ class _QuickActions extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   item.subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12,
                     height: 1.3,
                     color: SignTalkColors.secondaryText,
                   ),
@@ -812,22 +1344,28 @@ class _QuickActions extends StatelessWidget {
       );
     }
 
-    final mapped = [
-      for (final a in actions)
-        (icon: a.$1, title: a.$2, subtitle: a.$3, onTap: a.$4, tint: a.$5),
-    ];
-
     if (columns >= 4) {
       return IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (var i = 0; i < mapped.length; i++) ...[
-              Expanded(child: buildCard(mapped[i])),
-              if (i < mapped.length - 1) const SizedBox(width: 10),
+            for (var i = 0; i < actions.length; i++) ...[
+              Expanded(child: buildCard(actions[i])),
+              if (i < actions.length - 1) const SizedBox(width: 10),
             ],
           ],
         ),
+      );
+    }
+
+    if (columns == 1) {
+      return Column(
+        children: [
+          for (var i = 0; i < actions.length; i++) ...[
+            buildCard(actions[i]),
+            if (i < actions.length - 1) const SizedBox(height: 10),
+          ],
+        ],
       );
     }
 
@@ -837,9 +1375,9 @@ class _QuickActions extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: buildCard(mapped[0])),
+              Expanded(child: buildCard(actions[0])),
               const SizedBox(width: 10),
-              Expanded(child: buildCard(mapped[1])),
+              Expanded(child: buildCard(actions[1])),
             ],
           ),
         ),
@@ -848,9 +1386,9 @@ class _QuickActions extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: buildCard(mapped[2])),
+              Expanded(child: buildCard(actions[2])),
               const SizedBox(width: 10),
-              Expanded(child: buildCard(mapped[3])),
+              Expanded(child: buildCard(actions[3])),
             ],
           ),
         ),
