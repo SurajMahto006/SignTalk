@@ -14,6 +14,8 @@ import '../speech/speech_recognition_service.dart';
 import 'call_media_state.dart';
 import 'ice_candidate_buffer.dart';
 import 'webrtc_call_config.dart';
+import 'webrtc_media_nudge_stub.dart'
+    if (dart.library.js_interop) 'webrtc_media_nudge_web.dart';
 
 enum CallConnectionState { idle, connecting, connected, failed, ended }
 
@@ -48,6 +50,9 @@ class WebRtcCallService extends ChangeNotifier {
   int _iceRestartAttempts = 0;
   Timer? _reconnectTimer;
   Timer? _iceRestartTimer;
+  Timer? _statsTimer;
+  Timer? _nudgeTimer;
+  List<Map<String, dynamic>> _activeIceServers = WebRtcCallConfig.iceServers();
   static const _maxSignalingReconnects = 2;
   static const _maxIceRestarts = 2;
 
@@ -255,9 +260,28 @@ class WebRtcCallService extends ChangeNotifier {
 
   bool get localMediaReady => _localStream != null;
 
+  bool get hasTurnServer => WebRtcCallConfig.hasTurnServer(_activeIceServers);
+
+  bool get isIceConnected =>
+      lastIceConnectionState == 'RTCIceConnectionStateConnected' ||
+      lastIceConnectionState == 'RTCIceConnectionStateCompleted' ||
+      lastPeerConnectionState == 'RTCPeerConnectionStateConnected';
+
   Map<String, dynamic> get rtcConfiguration => {
-    'iceServers': WebRtcCallConfig.iceServers(),
+    'iceServers': _activeIceServers,
+    'iceCandidatePoolSize': 4,
   };
+
+  /// Re-nudges remote DOM playback after `RTCVideoView` mounts on web.
+  void notifyVideoSurfaceMounted() {
+    if (_remoteStream == null || connectionState == CallConnectionState.ended) {
+      return;
+    }
+    _nudgeTimer?.cancel();
+    _nudgeTimer = Timer(const Duration(milliseconds: 120), () {
+      unawaited(_nudgeRemotePlayback('surface mounted'));
+    });
+  }
 
   Future<void> ensureRenderers() async {
     if (_renderersReady) return;
@@ -361,7 +385,9 @@ class WebRtcCallService extends ChangeNotifier {
       try {
         mediaPathState = CallMediaPathState.preparingLocalMedia;
         notifyListeners();
-        await _preparePeerConnection();
+        await _ensureLocalMedia();
+        localRenderer.srcObject = _localStream;
+        notifyListeners();
       } catch (e) {
         if (session != _signalingGeneration) return;
         _failMedia('Could not access camera/microphone: $e');
@@ -491,8 +517,12 @@ class WebRtcCallService extends ChangeNotifier {
     _negotiationTimeout = Timer(const Duration(seconds: 45), () {
       if (session != _signalingGeneration) return;
       if (connectionState == CallConnectionState.connected) return;
+      unawaited(_logInboundStats(prefix: 'timeout'));
+      final hint = hasTurnServer
+          ? 'Check firewall and that both devices can reach the TURN relay.'
+          : 'Cross-network calls require a TURN server configured on the signaling server.';
       _failMedia(
-        'Call setup timed out. Check ICE/TURN, firewall, and that both sides granted camera/mic.',
+        'Call setup timed out (ICE=$lastIceConnectionState, tracks=$remoteTracksReceived). $hint',
       );
     });
   }
@@ -511,11 +541,11 @@ class WebRtcCallService extends ChangeNotifier {
   }
 
   void _logSignaling(String message) {
-    if (kDebugMode) debugPrint('[SignTalk signaling] $message');
+    debugPrint('[SignTalk WebRTC signaling] $message');
   }
 
   void _logMedia(String message) {
-    if (kDebugMode) debugPrint('[SignTalk media] $message');
+    debugPrint('[SignTalk WebRTC media] $message');
   }
 
   Future<void> _preparePeerConnection() async {
@@ -621,7 +651,10 @@ class WebRtcCallService extends ChangeNotifier {
 
   void _wirePeerConnection(RTCPeerConnection pc) {
     pc.onIceCandidate = (candidate) {
-      if (candidate.candidate == null) return;
+      final raw = candidate.candidate;
+      if (raw == null || raw.isEmpty) return;
+      final typMatch = RegExp(r'\btyp\s+(host|srflx|prflx|relay)\b').firstMatch(raw);
+      _logMedia('local ICE candidate typ=${typMatch?.group(1) ?? "unknown"} mid=${candidate.sdpMid ?? "-"}');
       _send({
         'type': 'candidate',
         'candidate': candidate.toMap(),
@@ -633,24 +666,31 @@ class WebRtcCallService extends ChangeNotifier {
     };
     pc.onIceConnectionState = (state) {
       lastIceConnectionState = state.name;
-      _logMedia('iceConnectionState=$state');
+      _logMedia('iceConnectionState=$state turn=$hasTurnServer');
       switch (state) {
         case RTCIceConnectionState.RTCIceConnectionStateConnected:
         case RTCIceConnectionState.RTCIceConnectionStateCompleted:
           _iceRestartAttempts = 0;
           _iceRestartTimer?.cancel();
           _maybeMarkConnected('ICE $state');
+          _scheduleInboundStatsCheck();
         case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
+          if (connectionState == CallConnectionState.connected) {
+            connectionState = CallConnectionState.connecting;
+          }
           mediaPathState = CallMediaPathState.reconnecting;
           statusMessage = 'Connection interrupted — attempting recovery…';
           notifyListeners();
           _scheduleIceRestart();
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
+          unawaited(_logInboundStats(prefix: 'ice_failed'));
           _failMedia(
-            'ICE connection failed — try same Wi‑Fi or configure TURN.',
+            hasTurnServer
+                ? 'ICE connection failed — check firewall or TURN relay availability.'
+                : 'ICE connection failed — try same Wi‑Fi or configure a TURN server.',
           );
         default:
-          statusMessage = 'ICE: $state';
+          statusMessage = 'Connecting ($state)…';
           notifyListeners();
       }
     };
@@ -658,18 +698,32 @@ class WebRtcCallService extends ChangeNotifier {
       lastPeerConnectionState = state.name;
       _logMedia('connectionState=$state');
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        _failMedia('Peer connection failed');
+        unawaited(_logInboundStats(prefix: 'peer_failed'));
+        _failMedia(
+          hasTurnServer
+              ? 'Peer connection failed'
+              : 'Peer connection failed — cross-network calls need a TURN server.',
+        );
       } else if (state ==
           RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _maybeMarkConnected('Peer $state');
-      } else {
-        statusMessage = 'Peer: $state';
+        _scheduleInboundStatsCheck();
+      } else if (connectionState != CallConnectionState.failed &&
+          connectionState != CallConnectionState.ended) {
+        statusMessage = 'Connecting ($state)…';
         notifyListeners();
       }
     };
   }
 
   void _maybeMarkConnected(String reason) {
+    if (!isIceConnected) {
+      statusMessage = (hasRemoteVideo || hasRemoteAudio)
+          ? 'Connecting media path ($lastIceConnectionState)…'
+          : '$reason — waiting for remote media…';
+      notifyListeners();
+      return;
+    }
     if (!hasRemoteVideo && !hasRemoteAudio) {
       statusMessage = '$reason — waiting for remote media…';
       notifyListeners();
@@ -678,38 +732,113 @@ class WebRtcCallService extends ChangeNotifier {
     _clearNegotiationTimeout();
     connectionState = CallConnectionState.connected;
     mediaPathState = CallMediaPathState.connected;
-    statusMessage =
-        'Connected — audio and video active when tracks are present.';
+    statusMessage = 'Connected';
+    _logMedia(
+      'connected reason="$reason" audio=$hasRemoteAudio video=$hasRemoteVideo '
+      'ice=$lastIceConnectionState peer=$lastPeerConnectionState turn=$hasTurnServer',
+    );
     notifyListeners();
   }
 
   Future<void> _onRemoteTrack(RTCTrackEvent event) async {
+    final track = event.track;
     _logMedia(
-      'onTrack streams=${event.streams.length} kind=${event.track.kind}',
+      'onTrack streams=${event.streams.length} kind=${track.kind} '
+      'muted=${track.muted}',
     );
-    event.track.enabled = true;
-    MediaStream? stream;
-    if (event.streams.isNotEmpty) {
-      stream = event.streams.first;
+    track.enabled = true;
+
+    MediaStream? stream = _remoteStream;
+    if (stream == null) {
+      if (event.streams.isNotEmpty) {
+        stream = event.streams.first;
+      } else {
+        stream = await createLocalMediaStream('remote-${_roomId ?? 'call'}');
+        await stream.addTrack(track);
+      }
     } else {
-      _remoteStream ??= await createLocalMediaStream(
-        'remote-${_roomId ?? 'call'}',
-      );
-      await _remoteStream!.addTrack(event.track);
-      stream = _remoteStream;
+      final hasTrackAlready = stream.getTracks().any((t) => t.id == track.id);
+      if (!hasTrackAlready) {
+        await stream.addTrack(track);
+      }
     }
+
     _remoteStream = stream;
     remoteTracksReceived++;
     _refreshRemoteTrackFlags();
     remoteRenderer.srcObject = stream;
-    for (final t in stream?.getAudioTracks() ?? []) {
+    for (final t in stream.getAudioTracks()) {
       t.enabled = true;
     }
+    track.onUnMute = () {
+      _logMedia('remote track unmuted kind=${track.kind}');
+      _refreshRemoteTrackFlags();
+      unawaited(_nudgeRemotePlayback('track unmute'));
+      notifyListeners();
+    };
     _logMedia(
       'remote tracks total=$remoteTracksReceived '
-      'audio=$hasRemoteAudio video=$hasRemoteVideo',
+      'audio=$hasRemoteAudio video=$hasRemoteVideo ice=$lastIceConnectionState',
     );
-    _maybeMarkConnected('Remote ${event.track.kind} track');
+    notifyVideoSurfaceMounted();
+    _maybeMarkConnected('Remote ${track.kind} track');
+  }
+
+  Future<void> _nudgeRemotePlayback(String reason) async {
+    if (!_renderersReady || _remoteStream == null) return;
+    final status = await nudgeRemoteMediaPlayback(
+      videoElementId: webrtcLocalVideoElementId(remoteRenderer),
+      audioElementId: 'audio_RTCVideoRenderer-${remoteRenderer.textureId}',
+      stream: _remoteStream,
+    );
+    if (status.elementFound) {
+      _logMedia(
+        'remote DOM ($reason) w=${status.videoWidth} h=${status.videoHeight} '
+        'ready=${status.readyState} paused=${status.paused}',
+      );
+    }
+  }
+
+  void _scheduleInboundStatsCheck() {
+    _statsTimer?.cancel();
+    final session = _signalingGeneration;
+    _statsTimer = Timer(const Duration(seconds: 2), () {
+      if (session != _signalingGeneration ||
+          connectionState == CallConnectionState.ended) {
+        return;
+      }
+      unawaited(_logInboundStats(prefix: 'stats'));
+      unawaited(_nudgeRemotePlayback('stats check'));
+    });
+  }
+
+  Future<void> _logInboundStats({required String prefix}) async {
+    final pc = _peerConnection;
+    if (pc == null) return;
+    try {
+      final reports = await pc.getStats();
+      for (final report in reports) {
+        if (report.type == 'inbound-rtp') {
+          final kind = report.values['kind'] ?? report.values['mediaType'] ?? '?';
+          final bytes = report.values['bytesReceived'] ?? 0;
+          final frames = report.values['framesDecoded'];
+          final lost = report.values['packetsLost'] ?? 0;
+          _logMedia(
+            '[$prefix] inbound $kind bytes=$bytes'
+            '${frames != null ? ' framesDecoded=$frames' : ''} lost=$lost',
+          );
+        } else if (report.type == 'candidate-pair' &&
+            report.values['nominated'] == true) {
+          _logMedia(
+            '[$prefix] nominated pair state=${report.values['state']} '
+            'bytesSent=${report.values['bytesSent'] ?? 0} '
+            'bytesRecv=${report.values['bytesReceived'] ?? 0}',
+          );
+        }
+      }
+    } catch (e) {
+      _logMedia('[$prefix] getStats error: $e');
+    }
   }
 
   Future<void> _clearRemoteMedia() async {
@@ -862,7 +991,7 @@ class WebRtcCallService extends ChangeNotifier {
       final candidate = RTCIceCandidate(
         candMap['candidate'],
         candMap['sdpMid'],
-        candMap['sdpMLineIndex'],
+        (candMap['sdpMLineIndex'] as num?)?.toInt(),
       );
       await pc.addCandidate(candidate);
       _iceBuffer.appliedCount++;
@@ -886,7 +1015,7 @@ class WebRtcCallService extends ChangeNotifier {
     final candidate = RTCIceCandidate(
       candMap['candidate'],
       candMap['sdpMid'],
-      candMap['sdpMLineIndex'],
+      (candMap['sdpMLineIndex'] as num?)?.toInt(),
     );
     await _peerConnection!.addCandidate(candidate);
     _iceBuffer.appliedCount++;
@@ -907,12 +1036,30 @@ class WebRtcCallService extends ChangeNotifier {
           _reconnectAttempts = 0;
           signalingState = CallSignalingState.joined;
           peersInRoom = (msg['peers'] as num?)?.toInt() ?? 0;
+          _activeIceServers = WebRtcCallConfig.mergeIceServers(
+            msg['iceServers'] as List<dynamic>?,
+          );
           final assignedRole = msg['role']?.toString();
           if (assignedRole == 'host' || assignedRole == 'guest') {
             _isHost = assignedRole == 'host';
           } else {
             _isHost = peersInRoom == 0;
           }
+          _logSignaling(
+            'joined room=$_roomId peers=$peersInRoom role=${_isHost ? 'host' : 'guest'} '
+            'iceServers=${_activeIceServers.length} turn=$hasTurnServer',
+          );
+          if (_peerConnection == null) {
+            mediaPathState = CallMediaPathState.preparingLocalMedia;
+            notifyListeners();
+            try {
+              await _preparePeerConnection();
+            } catch (e) {
+              _failMedia('Could not prepare media connection: $e');
+              return;
+            }
+          }
+          mediaPathState = CallMediaPathState.negotiating;
           statusMessage = _isHost
               ? (peersInRoom == 0
                     ? 'Waiting for the other person in this room…'
@@ -1111,7 +1258,12 @@ class WebRtcCallService extends ChangeNotifier {
     connectionState = CallConnectionState.failed;
     signalingState = CallSignalingState.failed;
     statusMessage = message;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _nudgeTimer?.cancel();
+    _nudgeTimer = null;
     _clearNegotiationTimeout();
+    _logSignaling('failed: $message');
     notifyListeners();
   }
 
@@ -1120,7 +1272,12 @@ class WebRtcCallService extends ChangeNotifier {
     connectionState = CallConnectionState.failed;
     mediaPathState = CallMediaPathState.failed;
     statusMessage = message;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _nudgeTimer?.cancel();
+    _nudgeTimer = null;
     _clearNegotiationTimeout();
+    _logMedia('failed: $message');
     notifyListeners();
   }
 
@@ -1146,6 +1303,11 @@ class WebRtcCallService extends ChangeNotifier {
     _reconnectTimer = null;
     _iceRestartTimer?.cancel();
     _iceRestartTimer = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _nudgeTimer?.cancel();
+    _nudgeTimer = null;
+    _activeIceServers = WebRtcCallConfig.iceServers();
     _videoEnabled = true;
     _signalingChain = Future<void>.value();
     _clearNegotiationTimeout();

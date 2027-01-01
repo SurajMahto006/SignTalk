@@ -62,6 +62,15 @@ void main() {
     call.dispose();
   });
 
+  test('WebRtcCallService starts idle and requires ICE connection before captions', () {
+    final call = WebRtcCallService(tokenProvider: () async => 'fake-token');
+    expect(call.connectionState, CallConnectionState.idle);
+    expect(call.isIceConnected, isFalse);
+    expect(call.canCaption, isFalse);
+    expect(call.hasTurnServer, isFalse);
+    call.dispose();
+  });
+
   test('WebRtcCallService rejects invalid room ids immediately', () async {
     final call = WebRtcCallService(tokenProvider: () async => 'fake-token');
     await call.connectToRoom(

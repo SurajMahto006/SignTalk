@@ -63,6 +63,26 @@ for (const leaver of ['host', 'guest']) {
   });
 }
 
+test('buildIceServersFromEnv reads runtime TURN/STUN env vars cleanly', () => {
+  const defaults = room.buildIceServersFromEnv({});
+  assert.equal(defaults.length, 1);
+  assert.ok(Array.isArray(defaults[0].urls));
+
+  const withTurn = room.buildIceServersFromEnv({
+    STUN_URL: 'stun:stun.example.com:3478',
+    TURN_URLS: 'turn:turn1.example.com:3478,turns:turn1.example.com:5349',
+    TURN_USERNAME: 'signtalk',
+    TURN_CREDENTIAL: 'secret',
+  });
+  assert.equal(withTurn.length, 2);
+  assert.equal(withTurn[0].urls, 'stun:stun.example.com:3478');
+  assert.deepEqual(withTurn[1], {
+    urls: ['turn:turn1.example.com:3478', 'turns:turn1.example.com:5349'],
+    username: 'signtalk',
+    credential: 'secret',
+  });
+});
+
 test('server CallPresence handles register, queued offline chat, invite, and rejects unregistered invite', async (t) => {
   const { once } = require('node:events');
   const WebSocket = require('ws');

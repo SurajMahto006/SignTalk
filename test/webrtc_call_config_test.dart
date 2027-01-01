@@ -5,7 +5,27 @@ void main() {
   test('iceServers includes STUN by default', () {
     final servers = WebRtcCallConfig.iceServers();
     expect(servers, isNotEmpty);
-    expect(servers.first['urls'], contains('stun:'));
+    final urls = servers.first['urls'];
+    expect(urls.toString(), contains('stun:'));
+    expect(WebRtcCallConfig.hasTurnServer(servers), isFalse);
+  });
+
+  test('mergeIceServers adopts server-supplied TURN and falls back safely', () {
+    final merged = WebRtcCallConfig.mergeIceServers([
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {
+        'urls': 'turn:turn.example.com:3478',
+        'username': 'u1',
+        'credential': 'p1',
+      },
+    ]);
+    expect(merged.length, 2);
+    expect(WebRtcCallConfig.hasTurnServer(merged), isTrue);
+    expect(merged[1]['username'], 'u1');
+
+    final fallback = WebRtcCallConfig.mergeIceServers(const []);
+    expect(WebRtcCallConfig.hasTurnServer(fallback), isFalse);
+    expect(fallback, isNotEmpty);
   });
 
   test('signalingUrlForPage returns ws loopback when host empty', () {

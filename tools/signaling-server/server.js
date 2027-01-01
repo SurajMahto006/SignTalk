@@ -127,6 +127,7 @@ const server = http.createServer((req, res) => {
       activeRooms: rooms.size,
       registeredInboxes: inboxes.size,
       geminiConfigured: !freeTierConfig().error,
+      turnConfigured: Boolean((process.env.TURN_URL || process.env.TURN_URLS || '').trim()),
       staticWebReady: staticEnabled,
     });
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -548,7 +549,12 @@ wss.on('connection', (ws, req) => {
       if (!ws.participantId) {
         ws.participantId = ws.authUid;
       }
-      console.log(`[signaling] join room=${result.joined} peers=${result.peers}`);
+      const iceServers = room.buildIceServersFromEnv();
+      const hasTurn = iceServers.some((entry) => {
+        const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+        return list.some((u) => typeof u === 'string' && /^turns?:/i.test(u));
+      });
+      console.log(`[signaling] join room=${result.joined} peers=${result.peers} turn=${hasTurn}`);
       ws.send(
         JSON.stringify({
           type: 'joined',
@@ -556,6 +562,7 @@ wss.on('connection', (ws, req) => {
           peers: result.peers,
           participantId: ws.participantId,
           role: result.role || ws.role || 'guest',
+          iceServers,
         }),
       );
       for (const peer of room.peersInRoom(rooms, result.joined, ws)) {

@@ -231,6 +231,47 @@ function inboxPeers(userSockets, inboxes, userId) {
   return single ? [single] : [];
 }
 
+function parseUrlList(raw) {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function buildIceServersFromEnv(env = process.env) {
+  const customStun = [
+    ...parseUrlList(env.STUN_URLS),
+    ...parseUrlList(env.STUN_URL),
+  ];
+  const stunUrls =
+    customStun.length > 0
+      ? [...new Set(customStun)]
+      : ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'];
+
+  const servers = [{ urls: stunUrls.length === 1 ? stunUrls[0] : stunUrls }];
+
+  const turnUrls = [
+    ...new Set([
+      ...parseUrlList(env.TURN_URLS),
+      ...parseUrlList(env.TURN_URL),
+    ]),
+  ];
+  if (turnUrls.length > 0) {
+    const turn = {
+      urls: turnUrls.length === 1 ? turnUrls[0] : turnUrls,
+    };
+    const username =
+      typeof env.TURN_USERNAME === 'string' ? env.TURN_USERNAME.trim() : '';
+    const credential =
+      typeof env.TURN_CREDENTIAL === 'string' ? env.TURN_CREDENTIAL.trim() : '';
+    if (username) turn.username = username;
+    if (credential) turn.credential = credential;
+    servers.push(turn);
+  }
+  return servers;
+}
+
 module.exports = {
   MAX_PEERS_PER_ROOM,
   validateRoomId,
@@ -248,4 +289,5 @@ module.exports = {
   inboxPeers,
   recordRoomInvite,
   canJoinRoom,
+  buildIceServersFromEnv,
 };

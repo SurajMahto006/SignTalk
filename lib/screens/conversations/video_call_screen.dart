@@ -64,6 +64,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   bool _closing = false;
   String? _callNote;
   String? _partnerTyped;
+  bool _remoteSurfaceNudged = false;
   StreamSubscription<({String roomId, bool accepted})>? _answerSub;
   StreamSubscription<SpeechCaptionMessage>? _typedSub;
 
@@ -181,7 +182,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _stopLocalGesturePipeline();
     }
 
-    final remoteShould = _call.isActive && _call.hasRemoteVideo;
+    final remoteShould =
+        _call.connectionState == CallConnectionState.connected &&
+        _call.hasRemoteVideo;
     if (remoteShould && !_remotePipelineActive) {
       unawaited(_startRemoteGesturePipeline());
     } else if (!remoteShould && _remotePipelineActive) {
@@ -559,7 +562,24 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         final captionsEnabled = prefs.captionsEnabled;
         final mediaConnected =
             _call.connectionState == CallConnectionState.connected;
+        final mediaFailed = _call.connectionState == CallConnectionState.failed;
         final seeingThem = _call.hasRemoteVideo;
+        if (seeingThem && !_remoteSurfaceNudged) {
+          _remoteSurfaceNudged = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_closing) _call.notifyVideoSurfaceMounted();
+          });
+        } else if (!seeingThem) {
+          _remoteSurfaceNudged = false;
+        }
+
+        final statusLine = mediaFailed
+            ? (_call.errorMessage ?? 'Call connection failed')
+            : (!mediaConnected
+                  ? (_call.statusMessage ??
+                        _callNote ??
+                        (widget.outgoing ? 'Calling…' : 'Connecting…'))
+                  : _gestureStatus);
 
         return ColoredBox(
           color: const Color(0xFF0B0B0C),
@@ -589,21 +609,31 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                     child: Text(
-                      _gestureStatus,
+                      statusLine,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: mediaFailed
+                            ? const Color(0xFFFCA5A5)
+                            : Colors.white70,
+                      ),
                     ),
                   ),
                 if (!seeingThem)
                   Expanded(
                     child: _OutgoingCallBody(
                       name: widget.contactName,
-                      note: _callNote ??
-                          (mediaConnected
-                              ? (widget.audioOnly
-                                    ? 'Audio connected'
-                                    : (_call.statusMessage ?? 'Connected'))
-                              : (widget.outgoing ? 'Calling…' : 'Connecting…')),
+                      note: mediaFailed
+                          ? (_call.errorMessage ?? 'Call connection failed')
+                          : (mediaConnected
+                                ? (widget.audioOnly
+                                      ? 'Audio connected'
+                                      : (_call.statusMessage ?? 'Connected'))
+                                : (_callNote ??
+                                      _call.statusMessage ??
+                                      (widget.outgoing
+                                          ? 'Calling…'
+                                          : 'Connecting…'))),
                     ),
                   )
                 else
@@ -789,7 +819,7 @@ class _CallVideoStack extends StatelessWidget {
                           child: Text(
                             mediaConnected
                                 ? 'Waiting for remote video…'
-                                : 'Remote participant',
+                                : 'Connecting…',
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 13,
@@ -800,6 +830,69 @@ class _CallVideoStack extends StatelessWidget {
                       )
                     : null),
         ),
+        if (call.connectionState == CallConnectionState.failed)
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        color: Color(0xFFFCA5A5),
+                        size: 28,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        call.errorMessage ?? 'Video connection failed',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (!mediaConnected)
+          Center(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Text(
+                  call.statusMessage ?? 'Connecting remote video…',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          ),
         if (remoteCaption != null)
           Positioned(
             left: 8,
