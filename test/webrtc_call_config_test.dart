@@ -39,24 +39,24 @@ void main() {
     expect(WebRtcCallConfig.signalingUrlOverride, isEmpty);
   });
 
-  test('quick tunnel host does not default to wss on same host port 8765', () {
+  test('quick tunnel host uses same-origin wss for single-server signaling', () {
     final url = WebRtcCallConfig.signalingUrlForContext(
       scheme: 'https',
       host: 'concrete-folks-sql-combine.trycloudflare.com',
     );
-    expect(url, isEmpty);
+    expect(url, 'wss://concrete-folks-sql-combine.trycloudflare.com');
     expect(
       WebRtcCallConfig.hostUsesAppOnlyQuickTunnel('concrete-folks-sql-combine.trycloudflare.com'),
       isTrue,
     );
   });
 
-  test('centralized quick tunnel defaults are cleared unless configured', () {
+  test('quick tunnel defaults to same-origin wss unless overridden', () {
     final url = WebRtcCallConfig.signalingUrlForContext(
       scheme: 'https',
       host: 'highway-advisor-starts-provinces.trycloudflare.com',
     );
-    expect(url, isEmpty);
+    expect(url, 'wss://highway-advisor-starts-provinces.trycloudflare.com');
   });
 
   test('loopback page uses its active http port for same-server signaling', () {
