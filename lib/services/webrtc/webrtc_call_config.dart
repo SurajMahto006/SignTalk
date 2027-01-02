@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-
 import 'sign_talk_public_demo_config.dart';
 
 /// ICE and signaling defaults (override at build/run time via `--dart-define`).
@@ -8,17 +6,28 @@ class WebRtcCallConfig {
 
   static const defaultSignalingPort = 8765;
 
-  static const _defaultStun = 'stun:stun.l.google.com:19302';
+  /// Disabled by default for private calls to prevent uploading private audio
+  /// to the unpaid Gemini API; enable explicitly only for synthetic demo tests.
+  static bool get allowUnpaidGeminiDemoCaptions => const bool.fromEnvironment(
+    'ALLOW_UNPAID_GEMINI_DEMO_CAPTIONS',
+    defaultValue: false,
+  );
+
+  static const _defaultStunUrls = <String>[
+    'stun:stun.l.google.com:19302',
+    'stun:stun1.l.google.com:19302',
+    'stun:stun2.l.google.com:19302',
+  ];
 
   /// Build ICE server list from compile-time defines (no secrets in source).
   static List<Map<String, dynamic>> iceServers() {
-    const stunUrl = String.fromEnvironment('STUN_URL', defaultValue: _defaultStun);
+    const stunUrl = String.fromEnvironment('STUN_URL', defaultValue: '');
     const turnUrl = String.fromEnvironment('TURN_URL', defaultValue: '');
     const turnUser = String.fromEnvironment('TURN_USERNAME', defaultValue: '');
     const turnCredential = String.fromEnvironment('TURN_CREDENTIAL', defaultValue: '');
 
     final servers = <Map<String, dynamic>>[
-      {'urls': stunUrl},
+      {'urls': stunUrl.isNotEmpty ? stunUrl : _defaultStunUrls},
     ];
 
     if (turnUrl.isNotEmpty) {
@@ -30,13 +39,56 @@ class WebRtcCallConfig {
         turn['credential'] = turnCredential;
       }
       servers.add(turn);
-    } else if (kDebugMode) {
-      debugPrint(
-        '[SignTalk WebRTC] TURN_URL not set — STUN-only may fail on restrictive networks.',
-      );
     }
 
     return servers;
+  }
+
+  /// Parses ICE servers provided by the authenticated signaling server (`joined`),
+  /// falling back to [iceServers] when omitted or invalid.
+  static List<Map<String, dynamic>> mergeIceServers(List<dynamic>? serverProvided) {
+    if (serverProvided == null || serverProvided.isEmpty) {
+      return iceServers();
+    }
+    final parsed = <Map<String, dynamic>>[];
+    for (final raw in serverProvided) {
+      if (raw is! Map) continue;
+      final urls = raw['urls'];
+      final hasUrls = (urls is String && urls.trim().isNotEmpty) ||
+          (urls is List && urls.whereType<String>().any((u) => u.trim().isNotEmpty));
+      if (!hasUrls) continue;
+      final entry = <String, dynamic>{
+        'urls': urls is List ? urls.whereType<String>().toList() : urls.toString().trim(),
+      };
+      final username = raw['username']?.toString();
+      final credential = raw['credential']?.toString();
+      if (username != null && username.isNotEmpty) entry['username'] = username;
+      if (credential != null && credential.isNotEmpty) {
+        entry['credential'] = credential;
+      }
+      parsed.add(entry);
+    }
+    return parsed.isNotEmpty ? parsed : iceServers();
+  }
+
+  /// True when any ICE server entry includes a `turn:` or `turns:` relay URI.
+  static bool hasTurnServer(List<Map<String, dynamic>> servers) {
+    for (final entry in servers) {
+      final urls = entry['urls'];
+      if (urls is String &&
+          (urls.startsWith('turn:') || urls.startsWith('turns:'))) {
+        return true;
+      }
+      if (urls is List) {
+        for (final item in urls) {
+          if (item is String &&
+              (item.startsWith('turn:') || item.startsWith('turns:'))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /// Optional full WebSocket URL (e.g. second HTTPS tunnel for signaling).
@@ -81,6 +133,7 @@ class WebRtcCallConfig {
       scheme: Uri.base.scheme,
       host: Uri.base.host,
       port: port,
+      pagePort: Uri.base.hasPort ? Uri.base.port : null,
       override: signalingUrlOverride,
     );
   }
@@ -90,6 +143,7 @@ class WebRtcCallConfig {
     required String scheme,
     required String host,
     int port = defaultSignalingPort,
+    int? pagePort,
     String override = '',
   }) {
     if (override.trim().isNotEmpty) return override.trim();
@@ -102,13 +156,15 @@ class WebRtcCallConfig {
     }
     final loopback = host == 'localhost' || host == '127.0.0.1';
     if (loopback) {
-      return 'ws://127.0.0.1:$port';
+      final effectivePort =
+          (scheme == 'http' && pagePort != null && pagePort > 0)
+          ? pagePort
+          : port;
+      return 'ws://$host:$effectivePort';
     }
     final isHttps = scheme == 'https';
-    if (isHttps && hostUsesAppOnlyQuickTunnel(host)) {
-      return '';
-    }
-    // Deployed site serves the app and signaling on the same HTTPS host.
+    // Single-server architecture serves Flutter Web and WebSocket signaling on the
+    // same port, so HTTPS quick tunnels (e.g. trycloudflare.com) use same-origin wss://.
     if (isHttps) {
       return 'wss://$host';
     }

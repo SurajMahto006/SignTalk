@@ -1,8 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../screens/auth/auth_screen.dart';
 import '../services/auth/auth_service.dart';
-import '../services/cloud/cloud_database.dart';
 import '../services/communication/contact_book.dart';
 import '../services/communication/conversation_draft.dart';
 import '../services/communication/conversation_store.dart';
@@ -64,6 +65,14 @@ class _SignTalkAppState extends State<SignTalkApp> {
     _speechRecognition.dispose();
     _cameraPreview.dispose();
     _contactsService.dispose();
+    _contacts.dispose();
+    _conversations.dispose();
+    _favoriteSigns.dispose();
+    _notices.dispose();
+    _conversationDraft.dispose();
+    _activityLogs.dispose();
+    _permissionStatus.dispose();
+    _textToSpeech.dispose();
     super.dispose();
   }
 
@@ -88,14 +97,6 @@ class _SignTalkAppState extends State<SignTalkApp> {
         listenable: Listenable.merge([
           _preferences,
           _authService,
-          _textToSpeech,
-          _conversationDraft,
-          _contactsService,
-          _contacts,
-          _conversations,
-          _favoriteSigns,
-          _notices,
-          CloudDatabase.instance,
         ]),
         builder: (context, _) {
           return MaterialApp(
@@ -104,9 +105,11 @@ class _SignTalkAppState extends State<SignTalkApp> {
             theme: SignTalkTheme.light,
             builder: (context, child) {
               final scale = _preferences.textScaleFactor;
+              final systemScale = MediaQuery.textScalerOf(context).scale(1.0);
               return MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(textScaler: TextScaler.linear(scale)),
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: TextScaler.linear(math.max(scale, systemScale)),
+                ),
                 child: child!,
               );
             },

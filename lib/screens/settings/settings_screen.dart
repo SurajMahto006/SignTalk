@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../app/sign_talk_scope.dart';
+import '../../services/auth/auth_service.dart';
 import '../../services/auth/auth_user.dart';
+import '../../services/cloud/cloud_database.dart';
 import '../../services/permissions/device_permission_status.dart';
 import '../../theme/sign_talk_colors.dart';
+import '../../widgets/notice_sheet.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, required this.permissionStatus});
@@ -50,25 +53,15 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                Material(
-                  color: SignTalkColors.card,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    onTap: () => _showInfo(
-                      context,
-                      'Notifications',
-                      'You are all caught up. SignTalk will show important permission and accessibility updates here.',
-                    ),
-                    customBorder: const CircleBorder(),
-                    child: const SizedBox(
-                      width: 42,
-                      height: 42,
-                      child: Icon(
-                        Icons.notifications_none_rounded,
-                        color: SignTalkColors.primaryText,
-                      ),
-                    ),
-                  ),
+                NoticeBellButton(
+                  showBadge: SignTalkScope.of(context)
+                      .notices
+                      .collect(
+                        permissions: permissionStatus,
+                        preferences: prefs,
+                        logs: SignTalkScope.of(context).activityLogs.entries,
+                      )
+                      .isNotEmpty,
                 ),
               ],
             ),
@@ -152,9 +145,17 @@ class SettingsScreen extends StatelessWidget {
                 _SwitchRow(
                   icon: Icons.volume_up_outlined,
                   label: 'Spoken Output',
-                  subtitle: 'Read out messages using text to speech',
+                  subtitle: 'Read out STT & chat messages using text to speech',
                   value: prefs.spokenOutputEnabled,
                   onChanged: (v) => prefs.setSpokenOutputEnabled(v),
+                ),
+                _SwitchRow(
+                  icon: Icons.record_voice_over,
+                  label: 'Auto Speak ISL Captions',
+                  subtitle:
+                      'Automatically speak finalized incoming sign captions',
+                  value: prefs.autoSpeakIslEnabled,
+                  onChanged: (v) => prefs.setAutoSpeakIslEnabled(v),
                 ),
               ],
             ),
@@ -198,6 +199,31 @@ class SettingsScreen extends StatelessWidget {
               subtitle: 'Your privacy, help and app information',
               icon: Icons.verified_user_outlined,
               children: [
+                _SwitchRow(
+                  icon: Icons.visibility_outlined,
+                  label: 'Share Online & Last Seen',
+                  subtitle: 'Show when you are active to connected contacts',
+                  value: prefs.sharePresence,
+                  onChanged: (v) async {
+                    await prefs.setSharePresence(v);
+                    final uid = user?.userId;
+                    if (uid != null &&
+                        uid.isNotEmpty &&
+                        uid != AuthService.demoUserId) {
+                      await CloudDatabase.instance.updatePresence(
+                        userId: uid,
+                        online: v,
+                      );
+                    }
+                  },
+                ),
+                _SwitchRow(
+                  icon: Icons.verified_user_outlined,
+                  label: 'Contacts-Only Calls',
+                  subtitle: 'Block incoming call popups from non-contacts',
+                  value: !prefs.allowUnknownCallers,
+                  onChanged: (v) => prefs.setAllowUnknownCallers(!v),
+                ),
                 _ChevronRow(
                   icon: Icons.privacy_tip_outlined,
                   label: 'Privacy Policy',
@@ -205,7 +231,7 @@ class SettingsScreen extends StatelessWidget {
                   onTap: () => _showInfo(
                     context,
                     'Privacy Policy',
-                    'SignTalk stores your User ID, UI preferences, contacts, and conversation history locally in browser storage, and syncs them with Firebase Firestore when you sign in online. Speech recognition and optional Gemini live captions send microphone audio to Google/browser transcription services only while active.',
+                    'SignTalk authenticates accounts with Firebase Auth and stores accepted contacts and chat messages in Firestore (protected by transport HTTPS and Firestore security rules; chat is not app-level E2EE). WebRTC audio and video travel encrypted between peers (or via TURN relay when needed). ISL gesture recognition runs locally in the browser without storing camera frames. Unpaid Gemini live captions are disabled by default on private calls.',
                   ),
                 ),
                 _ChevronRow(
@@ -251,6 +277,12 @@ class SettingsScreen extends StatelessWidget {
                   value: user?.role ?? 'ISL Signer',
                   onTap: () => _showProfileDialog(context, user),
                 ),
+                _ChevronRow(
+                  icon: Icons.delete_forever_outlined,
+                  label: 'Delete Account & Data',
+                  subtitle: 'Clear local history and delete cloud profile',
+                  onTap: () => _confirmDeleteAccount(context),
+                ),
                 _LogoutRow(onTap: () => _confirmLogout(context)),
               ],
             ),
@@ -281,6 +313,14 @@ class SettingsScreen extends StatelessWidget {
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, 'en_IN|English (India)'),
             child: const Text('English (India)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'hi_IN|Hindi (India)'),
+            child: const Text('Hindi (India)'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'mr_IN|Marathi (India)'),
+            child: const Text('Marathi (India)'),
           ),
         ],
       ),
@@ -439,6 +479,46 @@ class SettingsScreen extends StatelessWidget {
     if (shouldLogout == true && context.mounted) {
       await SignTalkScope.authOf(context).logout();
     }
+  }
+
+  Future<void> _confirmDeleteAccount(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Account & Data'),
+        content: const Text(
+          'This removes your local messages, contacts, starred signs, and activity logs from this browser, '
+          'and deletes your Cloud Firestore profile when online. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: SignTalkColors.callRed,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Everything'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final scope = SignTalkScope.of(context);
+    final ownerId = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+    await scope.conversations.clearOwnerLocal(ownerId);
+    await scope.contacts.clearOwner(ownerId);
+    await scope.activityLogs.clearOwner(ownerId);
+    await scope.favoriteSigns.clearAll();
+    final cloudNotice = await CloudDatabase.instance.deleteAccountAndData(ownerId);
+    await scope.authService.logout();
+    if (!context.mounted || cloudNotice == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(cloudNotice), behavior: SnackBarBehavior.floating),
+    );
   }
 
   static String _getInitials(String name) {

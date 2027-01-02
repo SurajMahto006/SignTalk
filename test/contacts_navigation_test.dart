@@ -13,7 +13,7 @@ void main() {
   });
 
   testWidgets(
-    'Contacts flow: Open from Home, view saved contacts, accept request, and start conversation',
+    'Contacts flow: Open from Home, check empty real state, Requests tab, and Add Contact sheet',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1.0;
@@ -22,46 +22,28 @@ void main() {
       await tester.pumpWidget(const SignTalkApp());
       await tester.pumpAndSettle();
 
-      // Sign in with demo account
       await tester.tap(find.text('Fill Demo Account (@demo_user)'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Sign in'));
+      await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
 
-      // 1. Verify Quick Action "Contacts" is visible on Home
       expect(find.text('Contacts'), findsWidgets);
       await tester.ensureVisible(find.text('Contacts').first);
       await tester.tap(find.text('Contacts').first);
       await tester.pumpAndSettle();
 
-      // 2. Contacts Screen opened
       expect(find.text('Saved Contacts'), findsOneWidget);
       expect(find.text('Requests'), findsOneWidget);
-      expect(find.text('Aarav Sharma'), findsOneWidget);
-      expect(find.text('Priya Patel'), findsOneWidget);
+      expect(find.text('No contacts yet'), findsOneWidget);
+      expect(find.text('Simulate Accept'), findsNothing);
 
-      // 3. Switch to Requests tab
       await tester.tap(find.text('Requests'));
       await tester.pumpAndSettle();
-      expect(find.text('Incoming Requests (1)'), findsOneWidget);
-      expect(find.text('Vikram Singh'), findsOneWidget);
+      expect(find.text('No pending requests'), findsOneWidget);
 
-      // 4. Accept the incoming request
-      await tester.tap(find.text('Accept'));
+      await tester.tap(find.text('Add Contact'));
       await tester.pumpAndSettle();
-
-      // 5. Switch back to Saved Contacts tab
-      await tester.tap(find.text('Saved Contacts'));
-      await tester.pumpAndSettle();
-      expect(find.text('Vikram Singh'), findsOneWidget);
-
-      // 6. Tap on a saved contact to open conversation
-      await tester.tap(find.text('Aarav Sharma'));
-      await tester.pumpAndSettle();
-
-      // 7. Verify Conversation screen opens with Aarav Sharma
-      expect(find.text('Aarav Sharma'), findsWidgets);
-      expect(find.byTooltip('Back to chats'), findsOneWidget);
+      expect(find.text('Add New Contact'), findsOneWidget);
     },
   );
 }

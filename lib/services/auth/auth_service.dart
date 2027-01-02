@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -29,8 +30,9 @@ class AuthService extends ChangeNotifier {
   static const demoPassword = 'SignTalk@123';
 
   static const _keyUsersList = 'st_registered_users_v1';
-  static const _keyUserCredentials = 'st_user_credentials_v1';
+  static const _legacyKeyUserCredentials = 'st_user_credentials_v1';
   static const _keyActiveSessionUserId = 'st_active_session_user_id';
+  static final _saltRandom = Random.secure();
 
   SharedPreferences? _prefs;
   AuthUser? _currentUser;
@@ -38,7 +40,8 @@ class AuthService extends ChangeNotifier {
   int _sessionEpoch = 0;
 
   final Map<String, AuthUser> _usersByUserId = {};
-  final Map<String, String> _passwordsByUserId = {};
+  // Kept strictly in memory (never written to disk/localStorage) for demo/VM test accounts.
+  final Map<String, _MemorySecret> _localSecretsByUserId = {};
 
   bool get isInitialized => _initialized;
   bool get isAuthenticated => _currentUser != null;
@@ -48,11 +51,11 @@ class AuthService extends ChangeNotifier {
     _ensureDefaultDemoUser();
     try {
       _prefs ??= await SharedPreferences.getInstance();
+      await _prefs?.remove(_legacyKeyUserCredentials);
       _loadUsersFromStorage();
-      _upgradePlaintextPasswords();
       _ensureDefaultDemoUser();
       _restoreSession();
-      if (_currentUser?.userId == demoUserId) {
+      if (_currentUser?.userId == demoUserId || _currentUser?.userId == 'demo') {
         _currentUser = null;
         await _prefs?.remove(_keyActiveSessionUserId);
       }
@@ -79,7 +82,7 @@ class AuthService extends ChangeNotifier {
 
   void _loadUsersFromStorage() {
     _usersByUserId.clear();
-    _passwordsByUserId.clear();
+    _localSecretsByUserId.clear();
     final rawUsers = _prefs?.getString(_keyUsersList);
     if (rawUsers != null && rawUsers.isNotEmpty) {
       try {
@@ -90,18 +93,6 @@ class AuthService extends ChangeNotifier {
         }
       } catch (e) {
         if (kDebugMode) debugPrint('[AuthService] Error parsing stored users: $e');
-      }
-    }
-
-    final rawCreds = _prefs?.getString(_keyUserCredentials);
-    if (rawCreds != null && rawCreds.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawCreds) as Map<String, dynamic>;
-        for (final entry in decoded.entries) {
-          _passwordsByUserId[entry.key.toLowerCase()] = entry.value.toString();
-        }
-      } catch (e) {
-        if (kDebugMode) debugPrint('[AuthService] Error parsing stored credentials: $e');
       }
     }
   }
@@ -118,7 +109,7 @@ class AuthService extends ChangeNotifier {
         createdAt: DateTime.now(),
       ),
     );
-    _passwordsByUserId[demoUserId] = _hashPassword(demoUserId, demoPassword);
+    _localSecretsByUserId[demoUserId] = _deriveSecret(demoPassword);
 
     _usersByUserId.putIfAbsent(
       'demo',
@@ -131,15 +122,7 @@ class AuthService extends ChangeNotifier {
         createdAt: DateTime.now(),
       ),
     );
-    _passwordsByUserId['demo'] = _hashPassword('demo', 'demo');
-  }
-
-  void _upgradePlaintextPasswords() {
-    for (final entry in _passwordsByUserId.entries.toList()) {
-      if (!_isPasswordHash(entry.value)) {
-        _passwordsByUserId[entry.key] = _hashPassword(entry.key, entry.value);
-      }
-    }
+    _localSecretsByUserId['demo'] = _deriveSecret('demo');
   }
 
   void _restoreSession() {
@@ -147,32 +130,37 @@ class AuthService extends ChangeNotifier {
     _currentUser = active == null ? null : _usersByUserId[active];
   }
 
-  static bool _isPasswordHash(String value) => value.startsWith('sha256:');
-
-  static String _hashPassword(String userId, String password) {
-    final digest = sha256.convert(
-      utf8.encode('signtalk-account-v1:${userId.toLowerCase()}:$password'),
-    );
-    return 'sha256:$digest';
+  static _MemorySecret _deriveSecret(String password, [Uint8List? existingSalt]) {
+    final salt = existingSalt ??
+        Uint8List.fromList(
+          List<int>.generate(16, (_) => _saltRandom.nextInt(256)),
+        );
+    final hmac = Hmac(sha256, salt);
+    var block = Uint8List.fromList(utf8.encode(password));
+    for (var i = 0; i < 4096; i++) {
+      block = Uint8List.fromList(hmac.convert([...block, ...salt]).bytes);
+    }
+    return _MemorySecret(salt: salt, digest: block);
   }
 
-  bool _passwordMatches(String userId, String stored, String password) {
-    if (_isPasswordHash(stored)) {
-      return stored == _hashPassword(userId, password);
+  static bool _verifySecret(_MemorySecret stored, String password) {
+    final candidate = _deriveSecret(password, stored.salt);
+    if (candidate.digest.length != stored.digest.length) return false;
+    var diff = 0;
+    for (var i = 0; i < stored.digest.length; i++) {
+      diff |= candidate.digest[i] ^ stored.digest[i];
     }
-    return stored == password;
+    return diff == 0;
   }
 
   Future<void> _persistUsers() async {
     try {
       _prefs ??= await SharedPreferences.getInstance();
+      await _prefs?.remove(_legacyKeyUserCredentials);
       final usersJson = jsonEncode(
         _usersByUserId.values.map((u) => u.toMap()).toList(),
       );
       await _prefs?.setString(_keyUsersList, usersJson);
-
-      final credsJson = jsonEncode(_passwordsByUserId);
-      await _prefs?.setString(_keyUserCredentials, credsJson);
     } catch (e) {
       if (kDebugMode) debugPrint('[AuthService] Error persisting users: $e');
     }
@@ -233,7 +221,13 @@ class AuthService extends ChangeNotifier {
       );
     }
 
-    if (CloudDatabase.instance.ready && cleanedUserId != demoUserId) {
+    if (CloudDatabase.instance.ready) {
+      if (cleanedUserId == demoUserId || cleanedUserId == 'demo') {
+        return const AuthResult(
+          success: false,
+          message: 'That User ID is reserved for local demo mode.',
+        );
+      }
       final cloud = await CloudDatabase.instance.registerAccount(
         userId: cleanedUserId,
         password: password,
@@ -242,12 +236,18 @@ class AuthService extends ChangeNotifier {
         role: (role ?? 'ISL Communicator').trim(),
       );
       if (!cloud.success || cloud.user == null) {
-        if (!cloud.unavailable) {
-          return AuthResult(success: false, message: cloud.message);
-        }
-      } else {
-        return _startSession(cloud.user!, password);
+        return AuthResult(
+          success: false,
+          message: cloud.message ?? 'Could not create account online.',
+        );
       }
+      return _startSession(cloud.user!);
+    }
+    if (kIsWeb) {
+      return const AuthResult(
+        success: false,
+        message: 'Online registration requires an active Firebase connection.',
+      );
     }
 
     final newUser = AuthUser(
@@ -260,11 +260,11 @@ class AuthService extends ChangeNotifier {
     );
 
     _usersByUserId[cleanedUserId] = newUser;
-    _passwordsByUserId[cleanedUserId] = _hashPassword(cleanedUserId, password);
+    _localSecretsByUserId[cleanedUserId] = _deriveSecret(password);
     await _persistUsers();
 
-    // Auto log-in upon successful registration
-    return _startSession(newUser, password);
+    // Auto log-in upon successful VM test registration
+    return _startSession(newUser);
   }
 
   /// Opens the real Google account chooser. A profile is saved on first use.
@@ -273,7 +273,7 @@ class AuthService extends ChangeNotifier {
     if (!cloud.success || cloud.user == null) {
       return AuthResult(success: false, message: cloud.message);
     }
-    return _startSession(cloud.user!, 'google-signin');
+    return _startSession(cloud.user!);
   }
 
   Future<AuthResult> sendPasswordReset(String identifier) async {
@@ -294,7 +294,7 @@ class AuthService extends ChangeNotifier {
     if (cloud.user == null) {
       return AuthResult(success: true, message: cloud.message);
     }
-    return _startSession(cloud.user!, 'phone-signin');
+    return _startSession(cloud.user!);
   }
 
   Future<AuthResult> finishPhoneAccount({
@@ -310,10 +310,10 @@ class AuthService extends ChangeNotifier {
     if (!cloud.success || cloud.user == null) {
       return AuthResult(success: false, message: cloud.message);
     }
-    return _startSession(cloud.user!, 'phone-signin');
+    return _startSession(cloud.user!);
   }
 
-  /// Authenticates an existing user via their unique User ID and password.
+  /// Authenticates an existing user via Firebase Auth (or explicit local demo mode).
   Future<AuthResult> login({
     required String userId,
     required String password,
@@ -327,16 +327,26 @@ class AuthService extends ChangeNotifier {
       );
     }
 
-    if (CloudDatabase.instance.ready && cleanedUserId != demoUserId) {
-      final cloud = await CloudDatabase.instance.loginAccount(
-        userId: cleanedUserId,
-        password: password,
-      );
-      if (cloud.success && cloud.user != null) {
-        return _startSession(cloud.user!, password);
+    final isDemoAccount = cleanedUserId == demoUserId || cleanedUserId == 'demo';
+    if (!isDemoAccount) {
+      if (CloudDatabase.instance.ready) {
+        final cloud = await CloudDatabase.instance.loginAccount(
+          userId: cleanedUserId,
+          password: password,
+        );
+        if (cloud.success && cloud.user != null) {
+          return _startSession(cloud.user!);
+        }
+        return AuthResult(
+          success: false,
+          message: cloud.message ?? 'Sign in failed.',
+        );
       }
-      if (!cloud.unavailable) {
-        return AuthResult(success: false, message: cloud.message);
+      if (kIsWeb) {
+        return const AuthResult(
+          success: false,
+          message: 'Sign in requires an active Firebase connection.',
+        );
       }
     }
 
@@ -347,30 +357,21 @@ class AuthService extends ChangeNotifier {
       );
     }
 
-    final storedPassword = _passwordsByUserId[cleanedUserId];
-    if (storedPassword == null ||
-        !_passwordMatches(cleanedUserId, storedPassword, password)) {
+    final storedSecret = _localSecretsByUserId[cleanedUserId];
+    if (storedSecret == null || !_verifySecret(storedSecret, password)) {
       return const AuthResult(
         success: false,
         message: 'Incorrect password. Please try again.',
       );
     }
-    if (!_isPasswordHash(storedPassword)) {
-      _passwordsByUserId[cleanedUserId] = _hashPassword(
-        cleanedUserId,
-        password,
-      );
-      await _persistUsers();
-    }
 
-    return _startSession(_usersByUserId[cleanedUserId]!, password);
+    return _startSession(_usersByUserId[cleanedUserId]!);
   }
 
-  Future<AuthResult> _startSession(AuthUser user, String password) async {
+  Future<AuthResult> _startSession(AuthUser user) async {
     _sessionEpoch++;
     final cleanedUserId = user.userId.toLowerCase();
     _usersByUserId[cleanedUserId] = user;
-    _passwordsByUserId[cleanedUserId] = _hashPassword(cleanedUserId, password);
     _currentUser = user;
     await _persistUsers();
     await _prefs?.setString(_keyActiveSessionUserId, cleanedUserId);
@@ -441,14 +442,6 @@ class AuthService extends ChangeNotifier {
         message: 'The guest account keeps the password demo.',
       );
     }
-    final stored = _passwordsByUserId[user.userId.toLowerCase()];
-    if (stored == null ||
-        !_passwordMatches(user.userId, stored, currentPassword)) {
-      return const AuthResult(
-        success: false,
-        message: 'Current password is incorrect.',
-      );
-    }
     if (newPassword.length < 6) {
       return const AuthResult(
         success: false,
@@ -462,17 +455,29 @@ class AuthService extends ChangeNotifier {
       );
     }
     if (CloudDatabase.instance.ready) {
-      final cloudError = await CloudDatabase.instance.updatePassword(
-        newPassword,
+      final cloudError = await CloudDatabase.instance.updatePasswordWithCurrent(
+        currentPassword: currentPassword,
+        newPassword: newPassword,
       );
       if (cloudError != null) {
         return AuthResult(success: false, message: cloudError);
       }
+      return const AuthResult(success: true, message: 'Password updated.');
     }
-    _passwordsByUserId[user.userId.toLowerCase()] = _hashPassword(
-      user.userId,
-      newPassword,
-    );
+    if (kIsWeb) {
+      return const AuthResult(
+        success: false,
+        message: 'Password changes require an active Firebase connection.',
+      );
+    }
+    final stored = _localSecretsByUserId[user.userId.toLowerCase()];
+    if (stored == null || !_verifySecret(stored, currentPassword)) {
+      return const AuthResult(
+        success: false,
+        message: 'Current password is incorrect.',
+      );
+    }
+    _localSecretsByUserId[user.userId.toLowerCase()] = _deriveSecret(newPassword);
     await _persistUsers();
     notifyListeners();
     return const AuthResult(success: true, message: 'Password updated.');
@@ -480,10 +485,18 @@ class AuthService extends ChangeNotifier {
 
   /// Ends the active user session and returns to login gate.
   Future<void> logout() async {
+    final closingUserId = _currentUser?.userId;
     _sessionEpoch++;
     _currentUser = null;
     await _prefs?.remove(_keyActiveSessionUserId);
     notifyListeners();
-    unawaited(CloudDatabase.instance.signOut());
+    unawaited(CloudDatabase.instance.signOut(userId: closingUserId));
   }
+}
+
+class _MemorySecret {
+  const _MemorySecret({required this.salt, required this.digest});
+
+  final Uint8List salt;
+  final Uint8List digest;
 }

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: signtalk
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: SIGNALING_HOST
+        value: 0.0.0.0
+      - key: FIREBASE_PROJECT_ID
+        value: signtalk-bcdf6
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_FREE_TIER_CONFIRMED
+        value: "false"

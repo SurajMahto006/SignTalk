@@ -25,9 +25,36 @@ SignTalk is an assistive communication application designed to help Indian Sign 
 
 ## Current Development Status
 
-SignTalk is under active development. Speech and text assistance are implemented, and the WebRTC calling workflow has been added. **End-to-end calling still requires validation on two devices** and may require HTTPS, appropriate network configuration, and TURN infrastructure for reliable deployment.
+SignTalk is a **Flutter Web** multi-module research prototype (`android/` and `ios/` native targets are not yet included).
 
-**Live ISL recognition is not connected** to a trained, validated recognition model. The application must not be considered a production-ready accessibility solution until its recognition accuracy, accessibility, privacy, and reliability have been evaluated.
+- **Authentication & Privacy:** Firebase Authentication (Email/Password, Google Sign-In, Phone OTP) and Cloud Firestore user/contact/message sync are active, with privacy-hardened `/handles/{handle}` rules ([firebase/firestore.rules](firebase/firestore.rules)) and mandatory Firebase ID-token verification on WebSocket signaling ([tools/signaling-server/auth.js](tools/signaling-server/auth.js)). Handle-only login without an email address is disabled to protect email privacy until a dedicated Cloud Function is added.
+- **Live ISL Recognition:** Both **Sign to Text** and **Video Call** screens run an experimental **262-class INCLUDE BiLSTM** recognizer in Chrome ([web/isl_recognizer.js](web/isl_recognizer.js)) alongside `assets/signs/` fingerspelling clips (`a–z`, `0–9`).
+- **Experimental `v2` Pipeline ([web/v2/](web/v2/), [tools/isl-sidecar/isl_v2/](tools/isl-sidecar/isl_v2/)):** Implements `(32, 135)` aspect-normalized, masked, velocity-augmented ISL recognition and data collection, kept separate from the main Flutter UI until multi-signer webcam and `IDLE` data collection/validation passes (`known_signer_count: 0`, `validated_by_isl_expert: false`, physical Chrome webcam `48.Hello` recognition still requires recorded multi-signer training clips).
+- **WebRTC Calls & Gemini Live Captions:** Supports authenticated audio/video calling, bounded WebSocket reconnect & ICE restart recovery, and optional **Gemini Live** speech captions (`tools/signaling-server/gemini.js`). Reliable cross-network calls require a configured TURN server, and end-to-end two-device calling/Gemini captions still require live network verification.
+
+## Configuration & Deployment
+
+### 1. Firebase Security Rules
+Deploy the updated Firestore rules before production use:
+```bash
+firebase deploy --only firestore:rules
+```
+
+### 2. Signaling Server Environment (`tools/signaling-server/`)
+- `FIREBASE_PROJECT_ID` (defaults to `signtalk-bcdf6`; server verifies Firebase ID tokens against Google X.509 certs and persistent `/handles/{handle}` docs over HTTPS)
+- `GEMINI_API_KEY` & `GEMINI_FREE_TIER_CONFIRMED=true` (required for Gemini Live Captions; never commit keys)
+- `CAPTION_ALLOWED_ORIGINS` (optional comma-separated `https://` allowlist if frontend & signaling use different origins)
+
+### 3. Build Flutter Web with Optional TURN / Signaling Overrides
+```bash
+flutter build web --release \
+  --dart-define=SIGNALING_URL=wss://your-signaling-host.example \
+  --dart-define=TURN_URL=turn:your-turn-host:3478 \
+  --dart-define=TURN_USERNAME=your-user \
+  --dart-define=TURN_CREDENTIAL=your-password
+```
+
+The existing root [Dockerfile](Dockerfile) builds the Node signaling/static server and serves the compiled `build/web` bundle (`PORT=8080`, `SIGNALING_HOST=0.0.0.0`, `/healthz` JSON status endpoint).
 
 ## Getting Started
 
