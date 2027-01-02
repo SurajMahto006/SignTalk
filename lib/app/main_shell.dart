@@ -20,6 +20,7 @@ import '../services/cloud/web_unload_stub.dart'
 import '../services/contacts/contact_item.dart';
 import '../services/contacts/contacts_service.dart';
 import '../services/permissions/device_permission_status.dart';
+import '../services/privacy/privacy_safety_service.dart';
 import '../services/webrtc/call_presence.dart';
 import '../theme/sign_talk_colors.dart';
 import '../widgets/sign_talk_logo.dart';
@@ -59,6 +60,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   String? _syncedCloudUserId;
   AuthService? _authListened;
   ContactsService? _contactsListened;
+  PrivacySafetyService? _privacyListened;
   int _contactsInitialTab = 0;
 
   static const _tabLabels = ['Home', 'Logs', 'Chats', 'Settings'];
@@ -78,7 +80,18 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       if (!mounted) return;
       final scope = SignTalkScope.of(context);
       final prefs = SignTalkScope.preferencesOf(context);
-      if (!prefs.allowUnknownCallers &&
+      final privacy = SignTalkScope.privacyOf(context);
+      final me = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+      final pSettings = privacy.settingsFor(me);
+      if (privacy.isBlocked(ownerId: me, targetIdentifier: call.fromUserId)) {
+        _presence.respond(
+          toUserId: call.fromUserId,
+          accepted: false,
+          roomId: call.roomId,
+        );
+        return;
+      }
+      if ((!prefs.allowUnknownCallers || pSettings.contactsOnlyCalls) &&
           scope.contactsService?.isCloudBound == true &&
           scope.contactsService?.isContact(call.fromUserId) != true) {
         _presence.respond(
@@ -146,6 +159,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           ? chat.fromUserId.trim().toLowerCase()
           : chat.fromName.trim();
       if (senderKey.isEmpty) return;
+      if (SignTalkScope.privacyOf(context).isBlocked(
+        ownerId: me,
+        targetIdentifier: senderKey,
+      )) {
+        return;
+      }
       if (scope.contactsService?.isCloudBound == true &&
           scope.contactsService?.isContact(senderKey) != true) {
         return;
@@ -212,8 +231,35 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _contactsListened = contactsService;
       contactsService.addListener(_syncContactsToBook);
     }
+    final privacy = SignTalkScope.privacyOf(context);
+    if (!identical(_privacyListened, privacy)) {
+      _privacyListened?.removeListener(_syncPrivacyState);
+      _privacyListened = privacy;
+      privacy.addListener(_syncPrivacyState);
+    }
     _syncPresence();
     _syncContactsToBook();
+    _syncPrivacyState();
+  }
+
+  void _syncPrivacyState() {
+    if (!mounted) return;
+    final scope = SignTalkScope.of(context);
+    final privacy = SignTalkScope.privacyOf(context);
+    final ownerId =
+        scope.authService.currentUser?.userId ?? AuthService.demoUserId;
+    final blocked = privacy.blockedHandlesFor(ownerId);
+    final settings = privacy.settingsFor(ownerId);
+    _contactsListened?.updateBlockedHandles(blocked);
+    _presence.syncBlockedUsers(blocked);
+    _presence.setPresencePrivacy(
+      shareOnline: settings.shareOnlineStatus,
+      shareLastSeen: settings.shareLastSeen,
+    );
+    if (_videoCallOpen &&
+        privacy.isBlocked(ownerId: ownerId, targetIdentifier: _peerUserId)) {
+      setState(() => _videoCallOpen = false);
+    }
   }
 
   @override
@@ -229,7 +275,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _cloudCallSub = null;
     _authListened?.removeListener(_syncPresence);
     _contactsListened?.removeListener(_syncContactsToBook);
+    _privacyListened?.removeListener(_syncPrivacyState);
     _contactsListened?.unbind(notify: false);
+    _privacyListened?.unbind();
     unawaited(_incomingSub?.cancel());
     unawaited(_cancelSub?.cancel());
     unawaited(_presenceSub?.cancel());
@@ -309,6 +357,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         });
       }
       _contactsListened?.unbind(notify: false);
+      _privacyListened?.unbind();
       for (final sub in _sharedChatSubs.values) {
         unawaited(sub.cancel());
       }
@@ -319,12 +368,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       return;
     }
 
-    final onlineAllowed = SignTalkScope.preferencesOf(context).sharePresence;
+    final onlineAllowed = SignTalkScope.preferencesOf(context).sharePresence &&
+        SignTalkScope.privacyOf(context).settingsFor(id).shareOnlineStatus;
     _presence.start(id);
     if (_syncedCloudUserId != id &&
         id != AuthService.demoUserId &&
         id != 'demo') {
       _syncedCloudUserId = id;
+      SignTalkScope.privacyOf(context).bindCloudUser(user);
       unawaited(
         CloudDatabase.instance.syncPublicProfile(
           userId: user.userId,

@@ -15,6 +15,7 @@ import '../../services/speech/speech_recognition_service.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../services/webrtc/call_presence.dart';
 import '../../theme/sign_talk_colors.dart';
+import '../settings/trust_center_pages.dart';
 
 enum ChatMessageKind { typed, recognizedSign, spoken }
 
@@ -777,6 +778,82 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                     _showSnack('Conversation cleared.');
                   },
                 ),
+                const Divider(height: 8),
+                Builder(
+                  builder: (_) {
+                    final privacy = SignTalkScope.privacyOf(context);
+                    final targetHandle =
+                        contact?.username ?? widget.contactName;
+                    final blocked = privacy.isBlocked(
+                      ownerId: _ownerId,
+                      targetIdentifier: targetHandle,
+                    );
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: Icon(
+                            blocked
+                                ? Icons.lock_open_outlined
+                                : Icons.block_outlined,
+                            color: SignTalkColors.callRed,
+                          ),
+                          title: Text(
+                            blocked
+                                ? 'Unblock ${contact?.name ?? widget.contactName}'
+                                : 'Block ${contact?.name ?? widget.contactName}',
+                          ),
+                          onTap: () async {
+                            Navigator.pop(ctx);
+                            if (blocked) {
+                              await privacy.unblockUser(
+                                ownerId: _ownerId,
+                                targetUserId: targetHandle,
+                                targetUid: contact?.authUid ?? '',
+                              );
+                              if (mounted) {
+                                _showSnack(
+                                  'Unblocked ${contact?.name ?? widget.contactName}.',
+                                );
+                              }
+                            } else {
+                              final err = await privacy.blockUser(
+                                ownerId: _ownerId,
+                                targetUserId: targetHandle,
+                                targetUid: contact?.authUid ?? '',
+                                targetName: contact?.name ?? widget.contactName,
+                              );
+                              if (mounted) {
+                                _showSnack(
+                                  err ??
+                                      'Blocked ${contact?.name ?? widget.contactName}.',
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        ListTile(
+                          leading: const Icon(
+                            Icons.flag_outlined,
+                            color: SignTalkColors.callRed,
+                          ),
+                          title: const Text('Report user'),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            unawaited(
+                              showSafetyReportDialog(
+                                context,
+                                targetType: 'user',
+                                targetUserId: targetHandle,
+                                targetUid: contact?.authUid ?? '',
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -1016,6 +1093,33 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                     unawaited(_confirmDelete(msg, everyone: true));
                   },
                 ),
+              ListTile(
+                leading: const Icon(
+                  Icons.flag_outlined,
+                  color: SignTalkColors.callRed,
+                ),
+                title: Text(msg.kind == 'call' ? 'Report call' : 'Report message'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final targetHandle =
+                      currentContact?.username ?? widget.contactName;
+                  unawaited(
+                    showSafetyReportDialog(
+                      context,
+                      targetType: msg.kind == 'call' ? 'call' : 'message',
+                      targetUserId: targetHandle,
+                      targetUid: currentContact?.authUid ?? '',
+                      targetMessageId: msg.kind == 'call'
+                          ? ''
+                          : (msg.cloudId ?? msg.id),
+                      targetCallId: msg.kind == 'call'
+                          ? (msg.callMeta?['callId']?.toString() ?? msg.id)
+                          : '',
+                      messageSnippet: msg.kind == 'call' ? '' : msg.body,
+                    ),
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -1238,12 +1342,20 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     final currentContact = contactsService?.contactByIdentifier(
       widget.contactName,
     );
+    final privacy = SignTalkScope.privacyOf(context);
     final lockedUntilAccepted =
         contactsService != null &&
         contactsService.isCloudBound &&
         currentContact == null;
 
-    return ColoredBox(
+    return ListenableBuilder(
+      listenable: privacy,
+      builder: (context, _) {
+        final isBlocked = privacy.isBlocked(
+          ownerId: _ownerId,
+          targetIdentifier: currentContact?.username ?? widget.contactName,
+        );
+        return ColoredBox(
       color: _chatBg,
       child: Column(
         children: [
@@ -1294,8 +1406,10 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               showBackButton: widget.showBackButton,
               onBack: widget.onBack,
               onTapProfile: (contact) => _showContactInfoSheet(contact),
-              onAudioCall: widget.onOpenAudioCall,
-              onVideoCall: widget.onOpenVideoCall,
+              onAudioCall: isBlocked ? null : widget.onOpenAudioCall,
+              onVideoCall: isBlocked
+                  ? () => _showSnack('Unblock this user before calling.')
+                  : widget.onOpenVideoCall,
               onMore: (contact) => _showMoreOptions(contact),
             ),
           const Divider(height: 1, color: SignTalkColors.border),
@@ -1623,7 +1737,44 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
               },
             ),
           ),
-          if (lockedUntilAccepted)
+          if (isBlocked)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              color: const Color(0xFFFEF2F2),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.block_outlined,
+                    size: 18,
+                    color: SignTalkColors.callRed,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'You blocked ${currentContact?.name ?? widget.contactName}. Unblock to resume calls and messages.',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: SignTalkColors.callRed,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => unawaited(
+                      privacy.unblockUser(
+                        ownerId: _ownerId,
+                        targetUserId:
+                            currentContact?.username ?? widget.contactName,
+                        targetUid: currentContact?.authUid ?? '',
+                      ),
+                    ),
+                    child: const Text('Unblock'),
+                  ),
+                ],
+              ),
+            )
+          else if (lockedUntilAccepted)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -1700,6 +1851,8 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           ],
         ],
       ),
+    );
+      },
     );
   }
 }

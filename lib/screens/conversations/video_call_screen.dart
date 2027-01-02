@@ -15,6 +15,7 @@ import '../../services/isl/include_gloss_phrases.dart';
 import '../../services/isl/isl_browser_recognizer.dart';
 import '../../services/webrtc/webrtc_call_service.dart';
 import '../../theme/sign_talk_colors.dart';
+import '../settings/trust_center_pages.dart';
 
 /// Live WebRTC video call with SignTalk assistance (STT/TTS). Requires signaling server.
 class VideoCallScreen extends StatefulWidget {
@@ -751,7 +752,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _showSnack('Unmute your microphone to share captions.');
       return;
     }
-    final allowDemoGemini = WebRtcCallConfig.allowUnpaidGeminiDemoCaptions;
+    final owner = SignTalkScope.authOf(context).currentUser?.userId ??
+        AuthService.demoUserId;
+    final allowDemoGemini = WebRtcCallConfig.allowUnpaidGeminiDemoCaptions &&
+        SignTalkScope.privacyOf(context).settingsFor(owner).externalAiEnabled;
     final allowed = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -792,6 +796,57 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
+  }
+
+  Future<void> _showCallSafetyMenu() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.flag_outlined, color: SignTalkColors.callRed),
+              title: Text('Report ${widget.contactName} / Call'),
+              onTap: () => Navigator.pop(ctx, 'report'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.block_outlined, color: SignTalkColors.callRed),
+              title: Text('Block ${widget.contactName} & End Call'),
+              onTap: () => Navigator.pop(ctx, 'block'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    final owner = SignTalkScope.authOf(context).currentUser?.userId ??
+        AuthService.demoUserId;
+    if (choice == 'report') {
+      await showSafetyReportDialog(
+        context,
+        targetType: 'call',
+        targetUserId: widget.peerUserId,
+        targetCallId: widget.roomId,
+      );
+      if (mounted &&
+          SignTalkScope.privacyOf(context).isBlocked(
+            ownerId: owner,
+            targetIdentifier: widget.peerUserId,
+          )) {
+        await _closeCall();
+      }
+      return;
+    }
+    if (choice == 'block') {
+      await SignTalkScope.privacyOf(context).blockUser(
+        ownerId: owner,
+        targetUserId: widget.peerUserId,
+        targetName: widget.contactName,
+        reason: 'Blocked during call',
+      );
+      await _closeCall();
+    }
   }
 
   @override
@@ -837,6 +892,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                           : widget.contactName) +
                       durationLabel,
                   onClose: () => unawaited(_closeCall()),
+                  onSafetyTap: () => unawaited(_showCallSafetyMenu()),
                 ),
                 if (captionsEnabled && _partnerTyped != null)
                   Padding(
@@ -1014,10 +1070,12 @@ class _VideoCallTopBar extends StatelessWidget {
   const _VideoCallTopBar({
     required this.title,
     required this.onClose,
+    this.onSafetyTap,
   });
 
   final String title;
   final VoidCallback onClose;
+  final VoidCallback? onSafetyTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1041,7 +1099,14 @@ class _VideoCallTopBar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 48),
+          if (onSafetyTap != null)
+            IconButton(
+              onPressed: onSafetyTap,
+              icon: const Icon(Icons.shield_outlined, color: Colors.white70),
+              tooltip: 'Safety, report and block',
+            )
+          else
+            const SizedBox(width: 48),
         ],
       ),
     );

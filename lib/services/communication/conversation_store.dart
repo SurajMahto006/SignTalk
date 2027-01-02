@@ -210,6 +210,14 @@ class ConversationStore extends ChangeNotifier {
     return '${ownerId.trim().toLowerCase()}::$contactName';
   }
 
+  List<String> contactNamesFor(String ownerId) {
+    final prefix = '${ownerId.trim().toLowerCase()}::';
+    return [
+      for (final key in _byContact.keys)
+        if (key.startsWith(prefix)) key.substring(prefix.length),
+    ];
+  }
+
   List<StoredChatMessage> messagesFor({
     required String ownerId,
     required String contactName,

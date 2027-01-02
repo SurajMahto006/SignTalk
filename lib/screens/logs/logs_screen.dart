@@ -4,6 +4,7 @@ import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/logs/activity_log_service.dart';
 import '../../theme/sign_talk_colors.dart';
+import '../settings/trust_center_pages.dart';
 
 enum _LogFilter { all, incoming, outgoing, missed, declined, completed }
 
@@ -376,6 +377,22 @@ class _ActivityEntryCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (isCall)
+                IconButton(
+                  tooltip: 'Report call',
+                  onPressed: () => showSafetyReportDialog(
+                    context,
+                    targetType: 'call',
+                    targetUserId: entry.contactName,
+                    targetCallId: entry.callId ?? '',
+                  ),
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  icon: const Icon(
+                    Icons.flag_outlined,
+                    color: SignTalkColors.secondaryText,
+                    size: 20,
+                  ),
+                ),
               if (onCallBack != null)
                 IconButton(
                   tooltip: entry.audioOnly ? 'Audio call back' : 'Video call back',

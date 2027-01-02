@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 
 import '../../services/auth/auth_service.dart';
 import '../../services/cloud/cloud_database.dart';
+import '../../services/privacy/policy_content.dart';
 import '../../widgets/google_logo.dart';
 import '../../widgets/sign_talk_logo.dart';
+import '../settings/trust_center_pages.dart';
 
 enum _AuthView {
   signIn,
@@ -1212,6 +1214,57 @@ class _AuthScreenState extends State<AuthScreen> {
                 ),
                 child: const Text('Fill Demo Account (@demo_user)'),
               ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              runSpacing: 2,
+              children: [
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: _mutedInk,
+                    textStyle: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PolicyViewerScreen(
+                        document: SignTalkPolicies.privacyPolicy,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Privacy Policy'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: _mutedInk,
+                    textStyle: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const PolicyViewerScreen(
+                        document: SignTalkPolicies.termsOfService,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Terms'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: _mutedInk,
+                    textStyle: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const TrustHubScreen(),
+                    ),
+                  ),
+                  child: const Text('Safety, Security & AI'),
+                ),
+              ],
             ),
           ],
         ),

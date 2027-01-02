@@ -896,6 +896,10 @@ class CloudDatabase extends ChangeNotifier {
     required String role,
     String? photoUrl,
     bool online = true,
+    bool? searchable,
+    bool? allowRequests,
+    bool? shareOnline,
+    bool? shareLastSeen,
   }) async {
     final cleaned = userId.trim().toLowerCase();
     if (!_canSync(cleaned) || !RegExp(r'^[a-z0-9_.]{3,32}$').hasMatch(cleaned)) {
@@ -903,6 +907,7 @@ class CloudDatabase extends ChangeNotifier {
     }
     final uid = currentAuthUid;
     if (uid == null || uid.isEmpty) return;
+    final effectiveOnline = shareOnline == false ? false : online;
     try {
       await _publicProfileDoc(cleaned).set({
         'username': cleaned,
@@ -910,7 +915,11 @@ class CloudDatabase extends ChangeNotifier {
         'role': role.trim().isEmpty ? 'Normal person' : role.trim(),
         'photoUrl': (photoUrl ?? currentPhotoUrl).trim(),
         'authUid': uid,
-        'online': online,
+        'online': effectiveOnline,
+        'searchable': ?searchable,
+        'allowRequests': ?allowRequests,
+        'shareOnline': ?shareOnline,
+        'shareLastSeen': ?shareLastSeen,
         'lastSeen': FieldValue.serverTimestamp(),
         'heartbeatAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
@@ -999,7 +1008,9 @@ class CloudDatabase extends ChangeNotifier {
     if (exclude.isNotEmpty) {
       results.remove(exclude);
     }
-    return results.values.toList();
+    return results.values
+        .where((row) => row['searchable'] != false)
+        .toList();
   }
 
   Stream<List<Map<String, dynamic>>> watchIncomingRequests(String authUid) {
@@ -1048,6 +1059,9 @@ class CloudDatabase extends ChangeNotifier {
       final toUid = (targetProfile['authUid'] as String? ?? '').trim();
       if (toUid.isEmpty || toUid == fromUid) {
         return 'Cannot send request to this account.';
+      }
+      if (targetProfile['allowRequests'] == false) {
+        return '@$targetHandle is not accepting new connection requests right now.';
       }
       final pairId = pairIdFor(fromHandle, targetHandle);
       final reqRef = _requestDoc(pairId);
@@ -1732,10 +1746,266 @@ class CloudDatabase extends ChangeNotifier {
     }
   }
 
-  Future<String?> deleteAccountAndData(String userId) async {
+  Future<Map<String, dynamic>?> fetchUserPrivacySettings() async {
+    final uid = currentAuthUid;
+    if (!ready || uid == null || uid.isEmpty) return null;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('user_privacy')
+          .doc(uid)
+          .get();
+      return doc.data();
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Privacy settings load failed: $error');
+      }
+      return null;
+    }
+  }
+
+  Future<void> saveUserPrivacySettings({
+    required String userId,
+    required String name,
+    required String role,
+    required Map<String, dynamic> settings,
+  }) async {
+    final uid = currentAuthUid;
+    final cleanUser = userId.trim().toLowerCase();
+    if (!_canSync(cleanUser) || uid == null || uid.isEmpty) return;
+    try {
+      await FirebaseFirestore.instance.collection('user_privacy').doc(uid).set({
+        'authUid': uid,
+        'userId': cleanUser,
+        'shareOnlineStatus': settings['shareOnlineStatus'] == true,
+        'shareLastSeen': settings['shareLastSeen'] == true,
+        'profileSearchable': settings['profileSearchable'] == true,
+        'contactsOnlyCalls': settings['contactsOnlyCalls'] == true,
+        'allowContactRequests': settings['allowContactRequests'] == true,
+        'readReceiptsEnabled': settings['readReceiptsEnabled'] == true,
+        'externalAiEnabled': settings['externalAiEnabled'] == true,
+        'shareDiagnostics': settings['shareDiagnostics'] == true,
+        'notifyIncomingCalls': settings['notifyIncomingCalls'] != false,
+        'notifyRequests': settings['notifyRequests'] != false,
+        'captionScale': settings['captionScale']?.toString() ?? 'medium',
+        'highContrastCaptions': settings['highContrastCaptions'] != false,
+        'aiConsentAccepted': settings['aiConsentAccepted'] == true,
+        if (settings['aiConsentUpdatedAt'] != null)
+          'aiConsentUpdatedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      await syncPublicProfile(
+        userId: cleanUser,
+        name: name,
+        role: role,
+        online: settings['shareOnlineStatus'] == true,
+        searchable: settings['profileSearchable'] == true,
+        allowRequests: settings['allowContactRequests'] == true,
+        shareOnline: settings['shareOnlineStatus'] == true,
+        shareLastSeen: settings['shareLastSeen'] == true,
+      );
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Privacy settings save failed: $error');
+      }
+    }
+  }
+
+  Stream<List<Map<String, dynamic>>> watchBlockedUsers(String authUid) {
+    if (!ready || authUid.isEmpty) return const Stream.empty();
+    return FirebaseFirestore.instance
+        .collection('blocks')
+        .where('blockerUid', isEqualTo: authUid)
+        .snapshots()
+        .map((snap) => [for (final doc in snap.docs) {...doc.data(), 'id': doc.id}]);
+  }
+
+  Future<String?> blockCloudUser({
+    required String blockerUserId,
+    required String targetUserId,
+    String targetUid = '',
+    String targetName = '',
+    String reason = '',
+  }) async {
+    final uid = currentAuthUid;
+    final cleanTarget = targetUserId.trim().toLowerCase().replaceAll('@', '');
+    final cleanBlocker = blockerUserId.trim().toLowerCase().replaceAll('@', '');
+    if (!ready || uid == null || uid.isEmpty || cleanTarget.isEmpty) {
+      return null;
+    }
+    try {
+      var resolvedTargetUid = targetUid.trim();
+      var resolvedName = targetName.trim();
+      if (resolvedTargetUid.isEmpty) {
+        final prof = await fetchPublicProfile(cleanTarget);
+        resolvedTargetUid = (prof?['authUid'] as String? ?? '').trim();
+        if (resolvedName.isEmpty) {
+          resolvedName = (prof?['name'] as String? ?? '').trim();
+        }
+      }
+      if (resolvedTargetUid.isEmpty || resolvedTargetUid == uid) {
+        return 'Could not resolve user identity to block on server.';
+      }
+      final blockId = '${uid}__$resolvedTargetUid';
+      await FirebaseFirestore.instance.collection('blocks').doc(blockId).set({
+        'blockerUid': uid,
+        'blockerUserId': cleanBlocker,
+        'blockedUid': resolvedTargetUid,
+        'blockedUserId': cleanTarget,
+        'blockedName': resolvedName.isEmpty ? cleanTarget : resolvedName,
+        'reason': reason.trim().length > 300
+            ? reason.trim().substring(0, 300)
+            : reason.trim(),
+        'clientCreatedAt': DateTime.now().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      // Disconnect any active contact relationship or request cleanly.
+      if (cleanBlocker.isNotEmpty) {
+        final pairId = pairIdFor(cleanBlocker, cleanTarget);
+        try {
+          await _requestDoc(pairId).delete();
+        } catch (_) {}
+      }
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Block user failed: $error');
+      }
+      return 'Could not save block to cloud. Check your connection.';
+    }
+  }
+
+  Future<void> unblockCloudUser({
+    required String targetUserId,
+    String targetUid = '',
+  }) async {
+    final uid = currentAuthUid;
+    final cleanTarget = targetUserId.trim().toLowerCase().replaceAll('@', '');
+    if (!ready || uid == null || uid.isEmpty || cleanTarget.isEmpty) return;
+    try {
+      var resolvedUid = targetUid.trim();
+      if (resolvedUid.isEmpty) {
+        final prof = await fetchPublicProfile(cleanTarget);
+        resolvedUid = (prof?['authUid'] as String? ?? '').trim();
+      }
+      if (resolvedUid.isEmpty) return;
+      await FirebaseFirestore.instance
+          .collection('blocks')
+          .doc('${uid}__$resolvedUid')
+          .delete();
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Unblock user failed: $error');
+      }
+    }
+  }
+
+  Stream<List<Map<String, dynamic>>> watchMySafetyReports(String authUid) {
+    if (!ready || authUid.isEmpty) return const Stream.empty();
+    return FirebaseFirestore.instance
+        .collection('safety_reports')
+        .where('reporterUid', isEqualTo: authUid)
+        .limit(50)
+        .snapshots()
+        .map((snap) => [for (final doc in snap.docs) {...doc.data(), 'reportId': doc.id}]);
+  }
+
+  Future<String?> submitSafetyReport(Map<String, dynamic> entry) async {
+    final uid = currentAuthUid;
+    final reportId = entry['reportId']?.toString() ?? '';
+    if (!ready || uid == null || uid.isEmpty || reportId.isEmpty) {
+      return 'Sign in online to submit cloud report.';
+    }
+    try {
+      await FirebaseFirestore.instance.collection('safety_reports').doc(reportId).set({
+        'reportId': reportId,
+        'reporterUid': uid,
+        'reporterUserId': (entry['ownerId']?.toString() ?? '').trim(),
+        'category': entry['category']?.toString() ?? 'other',
+        'targetType': entry['targetType']?.toString() ?? 'user',
+        'targetUserId': entry['targetUserId']?.toString() ?? '',
+        if ((entry['targetUid']?.toString() ?? '').isNotEmpty)
+          'targetUid': entry['targetUid'].toString(),
+        if ((entry['targetMessageId']?.toString() ?? '').isNotEmpty)
+          'targetMessageId': entry['targetMessageId'].toString(),
+        if ((entry['targetCallId']?.toString() ?? '').isNotEmpty)
+          'targetCallId': entry['targetCallId'].toString(),
+        'description': entry['description']?.toString() ?? '',
+        if ((entry['evidenceSnippet']?.toString() ?? '').isNotEmpty)
+          'evidenceSnippet': entry['evidenceSnippet'].toString(),
+        'status': 'submitted',
+        'clientCreatedAt':
+            entry['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Safety report failed: $error');
+      }
+      return 'Report could not reach server.';
+    }
+  }
+
+  Future<String?> submitFeedbackReport({
+    required String reportId,
+    required String reporterUserId,
+    required String kind,
+    required String title,
+    required String description,
+    required bool includeDiagnostics,
+    String diagnosticsSummary = '',
+  }) async {
+    final uid = currentAuthUid;
+    if (!ready || uid == null || uid.isEmpty || reportId.isEmpty) {
+      return 'Sign in online to submit cloud feedback.';
+    }
+    try {
+      await FirebaseFirestore.instance.collection('feedback_reports').doc(reportId).set({
+        'reportId': reportId,
+        'reporterUid': uid,
+        'reporterUserId': reporterUserId,
+        'kind': kind == 'bug' ? 'bug' : 'feedback',
+        'title': title,
+        'description': description,
+        'appVersion': '1.0.0+1',
+        'includeDiagnostics': includeDiagnostics,
+        if (includeDiagnostics && diagnosticsSummary.isNotEmpty)
+          'diagnosticsSummary': diagnosticsSummary,
+        'clientCreatedAt': DateTime.now().toIso8601String(),
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      return null;
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[CloudDatabase] Feedback upload failed: $error');
+      }
+      return 'Could not submit feedback online.';
+    }
+  }
+
+  Future<String?> deleteAccountAndData(
+    String userId, {
+    String? reauthPassword,
+    bool useGoogleReauth = false,
+  }) async {
     if (!_canSync(userId)) return null;
     final cleaned = userId.trim().toLowerCase();
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return null;
     try {
+      if (reauthPassword != null &&
+          reauthPassword.isNotEmpty &&
+          user.email != null &&
+          user.email!.isNotEmpty) {
+        final cred = EmailAuthProvider.credential(
+          email: user.email!,
+          password: reauthPassword,
+        );
+        await user.reauthenticateWithCredential(cred);
+      } else if (useGoogleReauth && kIsWeb) {
+        await user.reauthenticateWithPopup(GoogleAuthProvider());
+      }
+      final uid = user.uid;
       final contactDocs = await _contacts(cleaned).get();
       for (final contactDoc in contactDocs.docs) {
         final msgs = await contactDoc.reference.collection('messages').get();
@@ -1744,12 +2014,24 @@ class CloudDatabase extends ChangeNotifier {
         }
         await contactDoc.reference.delete();
       }
+      try {
+        await FirebaseFirestore.instance.collection('user_privacy').doc(uid).delete();
+      } catch (_) {}
+      try {
+        await _publicProfileDoc(cleaned).delete();
+      } catch (_) {}
+      try {
+        await _handleDoc(cleaned).delete();
+      } catch (_) {}
       await _userDoc(cleaned).delete();
-      await FirebaseAuth.instance.currentUser?.delete();
+      await user.delete();
       return null;
     } on FirebaseAuthException catch (error) {
       if (error.code == 'requires-recent-login') {
-        return 'Cloud profile deleted. Sign back in and retry to permanently delete your Firebase Auth login.';
+        return 'Recent authentication is required before deleting your account. Please enter your password or sign in again, then retry.';
+      }
+      if (error.code == 'wrong-password' || error.code == 'invalid-credential') {
+        return 'Incorrect password. Reauthentication is required before deleting your account.';
       }
       return error.message ?? 'Could not complete cloud account deletion.';
     } catch (error) {

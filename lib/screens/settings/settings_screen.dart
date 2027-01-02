@@ -3,282 +3,501 @@ import 'package:flutter/material.dart';
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/auth/auth_user.dart';
-import '../../services/cloud/cloud_database.dart';
 import '../../services/permissions/device_permission_status.dart';
+import '../../services/privacy/policy_content.dart';
 import '../../theme/sign_talk_colors.dart';
 import '../../widgets/notice_sheet.dart';
+import '../../widgets/sign_talk_logo.dart';
+import 'trust_center_pages.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.permissionStatus});
 
   final DevicePermissionStatus permissionStatus;
 
   @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _searchController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  bool _matches(String keywords) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return keywords.toLowerCase().contains(q);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final prefs = SignTalkScope.preferencesOf(context);
     final auth = SignTalkScope.authOf(context);
+    final privacy = SignTalkScope.privacyOf(context);
     final user = auth.currentUser;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([prefs, permissionStatus, auth]),
+      listenable: Listenable.merge([
+        prefs,
+        widget.permissionStatus,
+        auth,
+        privacy,
+      ]),
       builder: (context, _) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Expanded(
-                  child: Column(
+        final ownerId = user?.userId ?? AuthService.demoUserId;
+        final pSettings = privacy.settingsFor(ownerId);
+        final blockedCount = privacy.blockedFor(ownerId).length;
+
+        final accountPrefsRows = <Widget>[
+          if (_matches('profile account management name role unique user id email'))
+            _ChevronRow(
+              icon: Icons.manage_accounts_outlined,
+              label: 'Profile and account management',
+              subtitle: '@${user?.userId ?? 'demo_user'} • ${user?.role ?? 'ISL Communicator'}',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const YourDataScreen()),
+              ),
+            ),
+          if (_matches('privacy online status last seen searchable contacts only calls blocked requests read receipts ai'))
+            _ChevronRow(
+              icon: Icons.privacy_tip_outlined,
+              label: 'Privacy',
+              subtitle: blockedCount > 0
+                  ? '$blockedCount blocked • ${pSettings.contactsOnlyCalls ? 'Contacts-only calls' : 'Anyone can call'}'
+                  : (pSettings.contactsOnlyCalls
+                        ? 'Contacts-only calls • Manage visibility'
+                        : 'Manage online visibility, requests & blocks'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PrivacyControlsScreen(),
+                ),
+              ),
+            ),
+          if (_matches('security encryption session wss https tls e2ee password'))
+            _ChevronRow(
+              icon: Icons.verified_user_outlined,
+              label: 'Security',
+              subtitle: 'Auth verification, HTTPS/WSS transport & limitations',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PolicyViewerScreen(
+                    document: SignTalkPolicies.securityAndEncryption,
+                  ),
+                ),
+              ),
+            ),
+          if (_matches('notifications incoming calls connection requests alerts')) ...[
+            _SwitchRow(
+              icon: Icons.notifications_active_outlined,
+              label: 'Incoming Call Alerts',
+              subtitle: 'Show root-level visual & audio ring for incoming calls',
+              value: pSettings.notifyIncomingCalls,
+              onChanged: (v) => privacy.updateSettings(
+                ownerId: ownerId,
+                next: pSettings.copyWith(notifyIncomingCalls: v),
+                cloudUser: user,
+              ),
+            ),
+            _SwitchRow(
+              icon: Icons.person_add_outlined,
+              label: 'Connection Request Alerts',
+              subtitle: 'Notify when someone sends a connection request',
+              value: pSettings.notifyRequests,
+              onChanged: (v) => privacy.updateSettings(
+                ownerId: ownerId,
+                next: pSettings.copyWith(notifyRequests: v),
+                cloudUser: user,
+              ),
+            ),
+          ],
+          if (_matches('accessibility text size captions high contrast haptic statement')) ...[
+            _ChevronRow(
+              icon: Icons.format_size,
+              label: 'Text Size',
+              subtitle: 'Adjust text size for better readability',
+              value: prefs.textSize,
+              onTap: () async {
+                final next = switch (prefs.textSize) {
+                  'Small' => 'Medium',
+                  'Medium' => 'Large',
+                  _ => 'Small',
+                };
+                await prefs.setTextSize(next);
+                prefs.triggerHapticIfEnabled();
+              },
+            ),
+            _SwitchRow(
+              icon: Icons.closed_caption_outlined,
+              label: 'Captions',
+              subtitle: 'Show live captions in conversations and calls',
+              value: prefs.captionsEnabled,
+              onChanged: (v) => prefs.setCaptionsEnabled(v),
+            ),
+            _SwitchRow(
+              icon: Icons.contrast_outlined,
+              label: 'High-Contrast Captions',
+              subtitle: 'Use high-contrast caption backing for legibility',
+              value: pSettings.highContrastCaptions,
+              onChanged: (v) => privacy.updateSettings(
+                ownerId: ownerId,
+                next: pSettings.copyWith(highContrastCaptions: v),
+                cloudUser: user,
+              ),
+            ),
+            _SwitchRow(
+              icon: Icons.vibration,
+              label: 'Haptic Feedback',
+              subtitle: 'Get vibration feedback for actions',
+              value: prefs.hapticEnabled,
+              onChanged: (v) => prefs.setHapticEnabled(v),
+            ),
+          ],
+          if (_matches('audio video preferences spoken output tts speech language camera microphone permissions')) ...[
+            _SwitchRow(
+              icon: Icons.volume_up_outlined,
+              label: 'Spoken Output',
+              subtitle: 'Read out messages using text to speech',
+              value: prefs.spokenOutputEnabled,
+              onChanged: (v) => prefs.setSpokenOutputEnabled(v),
+            ),
+            _ChevronRow(
+              icon: Icons.record_voice_over_outlined,
+              label: 'Speech Language',
+              subtitle: 'Language for speech to text',
+              value: prefs.speechLanguageLabel,
+              onTap: () => _pickSpeechLanguage(context, prefs),
+            ),
+            _StatusRow(
+              icon: Icons.photo_camera_outlined,
+              label: 'Camera Access',
+              subtitle: 'Used for video calls and browser ISL detection',
+              status: widget.permissionStatus.cameraStatusLabel(),
+              statusColor: _permissionColor(widget.permissionStatus.cameraGranted),
+              onTap: () => _showInfo(
+                context,
+                'Camera permission',
+                widget.permissionStatus.cameraDetail ??
+                    'Camera access is requested when starting calls or Sign to Text.',
+              ),
+            ),
+            _StatusRow(
+              icon: Icons.mic_none_outlined,
+              label: 'Microphone Access',
+              subtitle: 'Uses browser AEC/NS/AGC echo cancellation on calls',
+              status: widget.permissionStatus.microphoneStatusLabel(),
+              statusColor: _permissionColor(
+                widget.permissionStatus.microphoneGranted,
+              ),
+              onTap: () => _showInfo(
+                context,
+                'Microphone permission',
+                widget.permissionStatus.microphoneDetail ??
+                    'Microphone access is requested when calling or starting speech dictation.',
+              ),
+            ),
+          ],
+        ];
+
+        final trustRows = <Widget>[
+          if (_matches('privacy policy data collected india dpdpa rights'))
+            _PolicyRow(document: SignTalkPolicies.privacyPolicy),
+          if (_matches('terms of service acceptable use beta'))
+            _PolicyRow(document: SignTalkPolicies.termsOfService),
+          if (_matches('community guidelines conduct harassment safety'))
+            _PolicyRow(document: SignTalkPolicies.communityGuidelines),
+          if (_matches('security and encryption e2ee transport https wss'))
+            _PolicyRow(document: SignTalkPolicies.securityAndEncryption),
+          if (_matches('ai and sign language transparency model include mediapipe gemini'))
+            _PolicyRow(document: SignTalkPolicies.aiAndSignTransparency),
+          if (_matches('data retention policy delete expiry'))
+            _PolicyRow(document: SignTalkPolicies.dataRetentionPolicy),
+          if (_matches('cookie and local storage policy browser indexeddb'))
+            _PolicyRow(document: SignTalkPolicies.cookieAndLocalStoragePolicy),
+          if (_matches('your data export download delete account clear cache history'))
+            _ChevronRow(
+              icon: Icons.folder_shared_outlined,
+              label: 'Your Data',
+              subtitle: 'Export JSON, edit profile, clear cache or delete account',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const YourDataScreen()),
+              ),
+            ),
+          if (_matches('safety and reporting block unblock report abuse'))
+            _ChevronRow(
+              icon: Icons.shield_outlined,
+              label: 'Safety and Reporting',
+              subtitle: 'Report users, messages or calls & manage blocks',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const SafetyAndReportingScreen(),
+                ),
+              ),
+            ),
+        ];
+
+        final supportRows = <Widget>[
+          if (_matches('help center faq frequently asked questions'))
+            _ChevronRow(
+              icon: Icons.help_outline_rounded,
+              label: 'Help Center & Frequently Asked Questions',
+              subtitle: 'Usage guides, privacy answers & troubleshooting',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const HelpAndFeedbackScreen(),
+                ),
+              ),
+            ),
+          if (_matches('send feedback suggestion'))
+            _ChevronRow(
+              icon: Icons.rate_review_outlined,
+              label: 'Send Feedback',
+              subtitle: 'Share suggestions with the project developers',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const HelpAndFeedbackScreen(),
+                ),
+              ),
+            ),
+          if (_matches('report a bug issue crash'))
+            _ChevronRow(
+              icon: Icons.bug_report_outlined,
+              label: 'Report a Bug',
+              subtitle: 'Submit a bug report with optional sanitized telemetry',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const HelpAndFeedbackScreen(initialBugMode: true),
+                ),
+              ),
+            ),
+          if (_matches('about signtalk mission team communication without barriers'))
+            _ChevronRow(
+              icon: Icons.info_outline,
+              label: 'About SignTalk',
+              subtitle: 'Mission, verified architecture & policy directory',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const AboutSignTalkScreen(),
+                ),
+              ),
+            ),
+          if (_matches('accessibility statement wcag'))
+            _PolicyRow(document: SignTalkPolicies.accessibilityStatement),
+          if (_matches('open-source licenses packages attributions'))
+            _ChevronRow(
+              icon: Icons.article_outlined,
+              label: 'Open-source Licenses',
+              subtitle: 'Third-party Dart, Flutter & JS software notices',
+              onTap: () => showLicensePage(
+                context: context,
+                applicationName: 'SignTalk',
+                applicationVersion: SignTalkPolicies.appVersion,
+                applicationIcon: const Padding(
+                  padding: EdgeInsets.all(8),
+                  child: SignTalkLogo(size: 48, borderRadius: 12),
+                ),
+              ),
+            ),
+          if (_matches('model and dataset acknowledgements include openhands mediapipe'))
+            _PolicyRow(document: SignTalkPolicies.modelAcknowledgements),
+          if (_matches('application version release 1.0.0'))
+            _ChevronRow(
+              icon: Icons.tag_outlined,
+              label: 'Application Version',
+              subtitle: 'Current verified SignTalk Web release',
+              value: 'v${SignTalkPolicies.appVersion}',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const AboutSignTalkScreen(),
+                ),
+              ),
+            ),
+        ];
+
+        final nothingMatched = accountPrefsRows.isEmpty &&
+            trustRows.isEmpty &&
+            supportRows.isEmpty;
+
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 920),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                children: [
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Settings',
-                        style: TextStyle(
-                          fontSize: 24,
-                          height: 1.1,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.5,
-                          color: SignTalkColors.primaryText,
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Settings',
+                              style: TextStyle(
+                                fontSize: 24,
+                                height: 1.1,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.5,
+                                color: SignTalkColors.primaryText,
+                              ),
+                            ),
+                            SizedBox(height: 3),
+                            Text(
+                              'Privacy, safety, accessibility and transparency controls',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: SignTalkColors.secondaryText,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      SizedBox(height: 3),
-                      Text(
-                        'Customize your SignTalk experience',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: SignTalkColors.secondaryText,
-                        ),
+                      NoticeBellButton(
+                        showBadge: SignTalkScope.of(context)
+                            .notices
+                            .collect(
+                              permissions: widget.permissionStatus,
+                              preferences: prefs,
+                              logs: SignTalkScope.of(context)
+                                  .activityLogs
+                                  .entries,
+                            )
+                            .isNotEmpty,
                       ),
                     ],
                   ),
-                ),
-                NoticeBellButton(
-                  showBadge: SignTalkScope.of(context)
-                      .notices
-                      .collect(
-                        permissions: permissionStatus,
-                        preferences: prefs,
-                        logs: SignTalkScope.of(context).activityLogs.entries,
-                      )
-                      .isNotEmpty,
-                ),
-              ],
-            ),
-            if (prefs.loadError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                prefs.loadError!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: SignTalkColors.callRed,
-                ),
+                  if (prefs.loadError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      prefs.loadError!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: SignTalkColors.callRed,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _searchController,
+                    onChanged: (v) => setState(() => _query = v),
+                    decoration: InputDecoration(
+                      hintText: 'Search settings, privacy, or policies…',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _query = '');
+                              },
+                            ),
+                      filled: true,
+                      fillColor: Colors.white,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(
+                          color: SignTalkColors.border,
+                        ),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(
+                          color: SignTalkColors.border,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_query.trim().isEmpty) ...[
+                    _ProfileCard(
+                      user: user,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const YourDataScreen(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (nothingMatched)
+                    Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: SignTalkColors.border),
+                      ),
+                      child: const Text(
+                        'No settings or policy pages match your search.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: SignTalkColors.secondaryText),
+                      ),
+                    ),
+                  if (accountPrefsRows.isNotEmpty) ...[
+                    _SettingsGroup(
+                      title: 'Account and preferences',
+                      subtitle: 'Profile, privacy, security, notifications & accessibility',
+                      icon: Icons.tune_rounded,
+                      children: accountPrefsRows,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (trustRows.isNotEmpty) ...[
+                    _SettingsGroup(
+                      title: 'Trust and transparency',
+                      subtitle: 'Policies, AI disclosure, data controls & safety',
+                      icon: Icons.verified_user_outlined,
+                      children: trustRows,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (supportRows.isNotEmpty) ...[
+                    _SettingsGroup(
+                      title: 'Support and information',
+                      subtitle: 'Help, feedback, licenses & application info',
+                      icon: Icons.support_agent_outlined,
+                      children: supportRows,
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (_query.trim().isEmpty)
+                    _SettingsGroup(
+                      title: 'Session & Account Actions',
+                      subtitle: 'Sign out or remove your account',
+                      icon: Icons.logout_rounded,
+                      children: [
+                        _ChevronRow(
+                          icon: Icons.delete_forever_outlined,
+                          label: 'Delete Account & Data',
+                          subtitle: 'Manage data export & account deletion',
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const YourDataScreen(),
+                            ),
+                          ),
+                        ),
+                        _LogoutRow(onTap: () => _confirmLogout(context)),
+                      ],
+                    ),
+                ],
               ),
-            ],
-            const SizedBox(height: 14),
-            _ProfileCard(
-              user: user,
-              onTap: () => _showProfileDialog(context, user),
             ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              title: 'Accessibility',
-              subtitle: 'Make the app comfortable for you',
-              icon: Icons.accessibility_new,
-              children: [
-                _ChevronRow(
-                  icon: Icons.format_size,
-                  label: 'Text Size',
-                  subtitle: 'Adjust text size for better readability',
-                  value: prefs.textSize,
-                  onTap: () async {
-                    final next = switch (prefs.textSize) {
-                      'Small' => 'Medium',
-                      'Medium' => 'Large',
-                      _ => 'Small',
-                    };
-                    await prefs.setTextSize(next);
-                    prefs.triggerHapticIfEnabled();
-                  },
-                ),
-                _SwitchRow(
-                  icon: Icons.closed_caption_outlined,
-                  label: 'Captions',
-                  subtitle: 'Show captions in conversations',
-                  value: prefs.captionsEnabled,
-                  onChanged: (v) => prefs.setCaptionsEnabled(v),
-                ),
-                _SwitchRow(
-                  icon: Icons.vibration,
-                  label: 'Haptic Feedback',
-                  subtitle: 'Get vibration feedback for actions',
-                  value: prefs.hapticEnabled,
-                  onChanged: (v) => prefs.setHapticEnabled(v),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              title: 'Language & Voice',
-              subtitle: 'Choose your preferred languages and voice settings',
-              icon: Icons.language,
-              children: [
-                _ChevronRow(
-                  icon: Icons.back_hand_outlined,
-                  label: 'Sign Language',
-                  subtitle: 'Select your sign language',
-                  value: 'ISL (Indian)',
-                  onTap: () => _showInfo(
-                    context,
-                    'Sign language',
-                    'ISL (Indian Sign Language) active via the 262-word browser BiLSTM recognizer on Chrome, plus 172 fingerspelling clips in Learn ISL.',
-                  ),
-                ),
-                _ChevronRow(
-                  icon: Icons.record_voice_over_outlined,
-                  label: 'Speech Language',
-                  subtitle: 'Language for speech to text',
-                  value: prefs.speechLanguageLabel,
-                  onTap: () => _pickSpeechLanguage(context, prefs),
-                ),
-                _SwitchRow(
-                  icon: Icons.volume_up_outlined,
-                  label: 'Spoken Output',
-                  subtitle: 'Read out messages using text to speech',
-                  value: prefs.spokenOutputEnabled,
-                  onChanged: (v) => prefs.setSpokenOutputEnabled(v),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              title: 'Permissions',
-              subtitle: 'Manage app permissions',
-              icon: Icons.shield_outlined,
-              children: [
-                _StatusRow(
-                  icon: Icons.photo_camera_outlined,
-                  label: 'Camera Access',
-                  subtitle: 'Used for video calls and sign detection',
-                  status: permissionStatus.cameraStatusLabel(),
-                  statusColor: _permissionColor(permissionStatus.cameraGranted),
-                  onTap: () => _showInfo(
-                    context,
-                    'Camera permission',
-                    permissionStatus.cameraDetail ?? 'Camera is requested when you tap Start Camera on Sign to Text. Status reflects your last attempt in this browser session.',
-                  ),
-                ),
-                _StatusRow(
-                  icon: Icons.mic_none_outlined,
-                  label: 'Microphone Access',
-                  subtitle: 'Used for speech to text',
-                  status: permissionStatus.microphoneStatusLabel(),
-                  statusColor: _permissionColor(
-                    permissionStatus.microphoneGranted,
-                  ),
-                  onTap: () => _showInfo(
-                    context,
-                    'Microphone permission',
-                    permissionStatus.microphoneDetail ?? 'Microphone is requested when you start speech recognition. Status reflects your last attempt in this browser session.',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              title: 'Privacy & Support',
-              subtitle: 'Your privacy, help and app information',
-              icon: Icons.verified_user_outlined,
-              children: [
-                _SwitchRow(
-                  icon: Icons.visibility_outlined,
-                  label: 'Share Online & Last Seen',
-                  subtitle: 'Show when you are active to connected contacts',
-                  value: prefs.sharePresence,
-                  onChanged: (v) async {
-                    await prefs.setSharePresence(v);
-                    final uid = user?.userId;
-                    if (uid != null &&
-                        uid.isNotEmpty &&
-                        uid != AuthService.demoUserId) {
-                      await CloudDatabase.instance.updatePresence(
-                        userId: uid,
-                        online: v,
-                      );
-                    }
-                  },
-                ),
-                _SwitchRow(
-                  icon: Icons.verified_user_outlined,
-                  label: 'Contacts-Only Calls',
-                  subtitle: 'Block incoming call popups from non-contacts',
-                  value: !prefs.allowUnknownCallers,
-                  onChanged: (v) => prefs.setAllowUnknownCallers(!v),
-                ),
-                _ChevronRow(
-                  icon: Icons.privacy_tip_outlined,
-                  label: 'Privacy Policy',
-                  subtitle: 'Read our privacy policy',
-                  onTap: () => _showInfo(
-                    context,
-                    'Privacy Policy',
-                    'SignTalk authenticates accounts with Firebase Auth and stores accepted contacts and chat messages in Firestore (protected by transport HTTPS and Firestore security rules; chat is not app-level E2EE). WebRTC audio and video travel encrypted between peers (or via TURN relay when needed). ISL gesture recognition runs locally in the browser without storing camera frames. Unpaid Gemini live captions are disabled by default on private calls.',
-                  ),
-                ),
-                _ChevronRow(
-                  icon: Icons.support_agent,
-                  label: 'Help & Support',
-                  subtitle: 'Get help or contact support',
-                  onTap: () => _showInfo(
-                    context,
-                    'Help & Support',
-                    'For accessibility questions, unique ID inquiries, or bug reports, contact your project team.',
-                  ),
-                ),
-                _ChevronRow(
-                  icon: Icons.info_outline,
-                  label: 'About SignTalk',
-                  subtitle: 'App version and information',
-                  value: 'v1.0.0',
-                  onTap: () => _showInfo(
-                    context,
-                    'About SignTalk',
-                    'SignTalk web app — bidirectional ISL communication with 262-word browser BiLSTM sign recognition, WebRTC video calls, Web Speech captions, and TTS.',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              title: 'Account & Session',
-              subtitle: 'Manage your account details',
-              icon: Icons.manage_accounts_outlined,
-              children: [
-                _ChevronRow(
-                  icon: Icons.alternate_email,
-                  label: 'Unique User ID',
-                  subtitle: 'Your app user identifier',
-                  value: user != null ? '@${user.userId}' : '@demo_user',
-                  onTap: () => _showProfileDialog(context, user),
-                ),
-                _ChevronRow(
-                  icon: Icons.badge_outlined,
-                  label: 'Community Role',
-                  subtitle: 'Your role in the community',
-                  value: user?.role ?? 'ISL Signer',
-                  onTap: () => _showProfileDialog(context, user),
-                ),
-                _ChevronRow(
-                  icon: Icons.delete_forever_outlined,
-                  label: 'Delete Account & Data',
-                  subtitle: 'Clear local history and delete cloud profile',
-                  onTap: () => _confirmDeleteAccount(context),
-                ),
-                _LogoutRow(onTap: () => _confirmLogout(context)),
-              ],
-            ),
-          ],
+          ),
         );
       },
     );
@@ -328,116 +547,12 @@ class SettingsScreen extends StatelessWidget {
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            if (title == 'About SignTalk') ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.asset(
-                  'assets/images/signtalk-logo.png',
-                  width: 28,
-                  height: 28,
-                  fit: BoxFit.contain,
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
-            Text(title),
-          ],
-        ),
+        title: Text(title),
         content: Text(body),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
             child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showProfileDialog(BuildContext context, AuthUser? user) {
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: const BoxDecoration(
-                color: SignTalkColors.primaryBlue,
-                shape: BoxShape.circle,
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                _getInitials(user?.name ?? 'Demo User'),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Text('User Profile'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _ProfileDetailItem(
-              label: 'Full Name',
-              value: user?.name ?? 'Demo User',
-            ),
-            const SizedBox(height: 10),
-            _ProfileDetailItem(
-              label: 'Unique User ID',
-              value: '@${user?.userId ?? 'demo_user'}',
-            ),
-            const SizedBox(height: 10),
-            _ProfileDetailItem(
-              label: 'Role',
-              value: user?.role ?? 'ISL Communicator',
-            ),
-            if (user?.email != null && user!.email.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              _ProfileDetailItem(label: 'Email', value: user.email),
-            ],
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: SignTalkColors.tintBlue,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: SignTalkColors.tintBlueBorder),
-              ),
-              child: const Row(
-                children: [
-                  Icon(
-                    Icons.verified,
-                    size: 16,
-                    color: SignTalkColors.primaryBlue,
-                  ),
-                  SizedBox(width: 6),
-                  Text(
-                    'Verified Unique ID Account',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: SignTalkColors.primaryBlue,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
           ),
         ],
       ),
@@ -450,7 +565,7 @@ class SettingsScreen extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Log Out'),
         content: const Text(
-          'Are you sure you want to log out of SignTalk? You will need your User ID and password to sign back in.',
+          'Are you sure you want to log out of SignTalk? You will need to sign back in to resume conversations.',
         ),
         actions: [
           TextButton(
@@ -473,46 +588,6 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
-  Future<void> _confirmDeleteAccount(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete Account & Data'),
-        content: const Text(
-          'This removes your local messages, contacts, starred signs, and activity logs from this browser, '
-          'and deletes your Cloud Firestore profile when online. This cannot be undone.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: SignTalkColors.callRed,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete Everything'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-
-    final scope = SignTalkScope.of(context);
-    final ownerId = scope.authService.currentUser?.userId ?? AuthService.demoUserId;
-    await scope.conversations.clearOwnerLocal(ownerId);
-    await scope.contacts.clearOwner(ownerId);
-    await scope.activityLogs.clearOwner(ownerId);
-    await scope.favoriteSigns.clearAll();
-    final cloudNotice = await CloudDatabase.instance.deleteAccountAndData(ownerId);
-    await scope.authService.logout();
-    if (!context.mounted || cloudNotice == null) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(cloudNotice), behavior: SnackBarBehavior.floating),
-    );
-  }
-
   static String _getInitials(String name) {
     final parts = name.trim().split(RegExp(r'\s+'));
     if (parts.length >= 2) {
@@ -524,35 +599,33 @@ class SettingsScreen extends StatelessWidget {
   }
 }
 
-class _ProfileDetailItem extends StatelessWidget {
-  const _ProfileDetailItem({required this.label, required this.value});
+class _PolicyRow extends StatelessWidget {
+  const _PolicyRow({required this.document});
 
-  final String label;
-  final String value;
+  final PolicyDocument document;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w500,
-            color: SignTalkColors.secondaryText,
-          ),
+    final icon = switch (document.id) {
+      'privacy_policy' => Icons.privacy_tip_outlined,
+      'terms_of_service' => Icons.description_outlined,
+      'community_guidelines' => Icons.handshake_outlined,
+      'security_encryption' => Icons.lock_outline_rounded,
+      'ai_sign_transparency' => Icons.back_hand_outlined,
+      'data_retention' => Icons.schedule_outlined,
+      'cookies_local_storage' => Icons.storage_outlined,
+      'accessibility_statement' => Icons.accessibility_new_outlined,
+      _ => Icons.auto_awesome_outlined,
+    };
+    return _ChevronRow(
+      icon: icon,
+      label: document.title,
+      subtitle: document.subtitle,
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PolicyViewerScreen(document: document),
         ),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            color: SignTalkColors.primaryText,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -565,35 +638,30 @@ class _ProfileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final displayName = user?.name ?? 'Demo User';
-    final userHandle = '@${user?.userId ?? 'demo_user'}';
-    final role = user?.role ?? 'ISL Communicator';
-    final initials = SettingsScreen._getInitials(displayName);
+    final current = user;
+    final displayName = current?.name ?? 'Demo User';
+    final userHandle = current != null ? '@${current.userId}' : '@demo_user';
+    final role = current?.role ?? 'ISL Communicator';
+    final initials = _SettingsScreenState._getInitials(displayName);
 
-    return Material(
-      color: SignTalkColors.card,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Ink(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: const LinearGradient(
-              colors: [Colors.white, Color(0xFFE8F2FF)],
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
-            ),
-            border: Border.all(color: SignTalkColors.border),
-            boxShadow: const [SignTalkColors.cardShadow],
-          ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: SignTalkColors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: SignTalkColors.border),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Row(
               children: [
                 Container(
-                  width: 56,
-                  height: 56,
+                  width: 52,
+                  height: 52,
                   decoration: const BoxDecoration(
                     color: SignTalkColors.primaryBlue,
                     shape: BoxShape.circle,
@@ -688,17 +756,15 @@ class _SettingsGroup extends StatelessWidget {
         color: SignTalkColors.card,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: SignTalkColors.border),
-        boxShadow: const [SignTalkColors.cardShadow],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
             child: Row(
               children: [
                 _SettingIcon(icon: icon, tint: SignTalkColors.tintBlue),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -711,7 +777,7 @@ class _SettingsGroup extends StatelessWidget {
                           color: SignTalkColors.primaryText,
                         ),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 1),
                       Text(
                         subtitle,
                         style: const TextStyle(
@@ -732,46 +798,94 @@ class _SettingsGroup extends StatelessWidget {
   }
 }
 
-class _ChevronRow extends StatelessWidget {
-  const _ChevronRow({
+class _SwitchRow extends StatelessWidget {
+  const _SwitchRow({
     required this.icon,
     required this.label,
-    this.subtitle,
-    this.value,
-    required this.onTap,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
   });
 
   final IconData icon;
   final String label;
-  final String? subtitle;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsRowShell(
+      child: Row(
+        children: [
+          _SettingIcon(icon: icon, tint: const Color(0xFFF3F6FA)),
+          const SizedBox(width: 11),
+          Expanded(
+            child: _SettingText(label: label, subtitle: subtitle),
+          ),
+          Switch(
+            value: value,
+            activeThumbColor: SignTalkColors.primaryBlue,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChevronRow extends StatelessWidget {
+  const _ChevronRow({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    this.value,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String subtitle;
   final String? value;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return _SettingsRowShell(
       onTap: onTap,
-      child: Row(
-        children: [
-          _SettingIcon(icon: icon, tint: SignTalkColors.purpleTint),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _SettingText(label: label, subtitle: subtitle),
-          ),
-          if (value != null) ...[
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                value!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: Color(0xFF8E8E93)),
-              ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 40),
+        child: Row(
+          children: [
+            _SettingIcon(icon: icon, tint: const Color(0xFFF3F6FA)),
+            const SizedBox(width: 11),
+            Expanded(
+              child: _SettingText(label: label, subtitle: subtitle),
             ),
+            if (value != null)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 110),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    value!,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: SignTalkColors.secondaryText,
+                    ),
+                  ),
+                ),
+              ),
+            if (onTap != null)
+              const Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: Color(0xFFA1A1A6),
+              ),
           ],
-          const SizedBox(width: 4),
-          const Icon(Icons.chevron_right, size: 16, color: Color(0xFFC7C7CC)),
-        ],
+        ),
       ),
     );
   }
@@ -781,7 +895,7 @@ class _StatusRow extends StatelessWidget {
   const _StatusRow({
     required this.icon,
     required this.label,
-    this.subtitle,
+    required this.subtitle,
     required this.status,
     required this.statusColor,
     required this.onTap,
@@ -789,7 +903,7 @@ class _StatusRow extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final String? subtitle;
+  final String subtitle;
   final String status;
   final Color statusColor;
   final VoidCallback onTap;
@@ -800,63 +914,30 @@ class _StatusRow extends StatelessWidget {
       onTap: onTap,
       child: Row(
         children: [
-          _SettingIcon(icon: icon, tint: SignTalkColors.purpleTint),
-          const SizedBox(width: 10),
+          _SettingIcon(icon: icon, tint: const Color(0xFFF3F6FA)),
+          const SizedBox(width: 11),
           Expanded(
             child: _SettingText(label: label, subtitle: subtitle),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              status,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: statusColor,
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              child: Text(
+                status,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: statusColor,
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 4),
-          const Icon(Icons.chevron_right, size: 16, color: Color(0xFFC7C7CC)),
-        ],
-      ),
-    );
-  }
-}
-
-class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({
-    required this.icon,
-    required this.label,
-    this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final IconData icon;
-  final String label;
-  final String? subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return _SettingsRowShell(
-      child: Row(
-        children: [
-          _SettingIcon(icon: icon, tint: SignTalkColors.greenTint),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _SettingText(label: label, subtitle: subtitle),
-          ),
-          Switch.adaptive(
-            value: value,
-            activeTrackColor: SignTalkColors.primaryBlue.withValues(alpha: 0.5),
-            activeThumbColor: SignTalkColors.primaryBlue,
-            onChanged: onChanged,
-          ),
+          const SizedBox(width: 6),
+          const Icon(Icons.chevron_right, size: 16, color: Color(0xFFA1A1A6)),
         ],
       ),
     );
@@ -872,22 +953,25 @@ class _LogoutRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return _SettingsRowShell(
       onTap: onTap,
-      child: const Row(
-        children: [
-          Icon(Icons.logout, size: 18, color: SignTalkColors.callRed),
-          SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Log Out of SignTalk',
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: SignTalkColors.callRed,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 40),
+        child: const Row(
+          children: [
+            Icon(Icons.logout_rounded, size: 20, color: SignTalkColors.callRed),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Log Out of SignTalk',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: SignTalkColors.callRed,
+                ),
               ),
             ),
-          ),
-          Icon(Icons.chevron_right, size: 16, color: SignTalkColors.callRed),
-        ],
+            Icon(Icons.chevron_right, size: 16, color: SignTalkColors.callRed),
+          ],
+        ),
       ),
     );
   }
@@ -902,7 +986,7 @@ class _SettingsRowShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: child,
     );
     return DecoratedBox(

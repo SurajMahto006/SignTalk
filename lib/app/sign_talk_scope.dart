@@ -12,6 +12,7 @@ import '../services/media/camera_preview_service.dart';
 import '../services/notices/notice_center.dart';
 import '../services/permissions/device_permission_status.dart';
 import '../services/preferences/sign_talk_preferences.dart';
+import '../services/privacy/privacy_safety_service.dart';
 import '../services/speech/speech_recognition_service.dart';
 import '../services/speech/text_to_speech_service.dart';
 
@@ -31,9 +32,12 @@ class SignTalkScope extends InheritedNotifier<SignTalkPreferences> {
     required this.conversations,
     required this.favoriteSigns,
     required this.notices,
+    this.privacySafety,
     this.contactsService,
     required super.child,
   }) : super(notifier: preferences);
+
+  static final PrivacySafetyService _fallbackPrivacy = PrivacySafetyService();
 
   final AuthService authService;
   final SpeechRecognitionService speechRecognition;
@@ -48,6 +52,7 @@ class SignTalkScope extends InheritedNotifier<SignTalkPreferences> {
   final FavoriteSigns favoriteSigns;
   final NoticeCenter notices;
   final ContactsService? contactsService;
+  final PrivacySafetyService? privacySafety;
 
   static SignTalkScope of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<SignTalkScope>();
@@ -60,4 +65,6 @@ class SignTalkScope extends InheritedNotifier<SignTalkPreferences> {
   static AuthService authOf(BuildContext context) => of(context).authService;
   static ContactsService contactsOf(BuildContext context) =>
       of(context).contactsService ?? ContactsService();
+  static PrivacySafetyService privacyOf(BuildContext context) =>
+      of(context).privacySafety ?? _fallbackPrivacy;
 }

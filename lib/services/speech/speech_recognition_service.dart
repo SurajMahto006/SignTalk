@@ -245,9 +245,10 @@ class SpeechRecognitionService {
     _emitStatus(_userPaused ? 'Paused' : 'Ready to listen');
   }
 
-  Future<void> preferGemini() async {
+  Future<void> preferGemini({bool explicitUserConsent = false}) async {
     await stopListening();
-    useGemini = true;
+    useGemini =
+        WebRtcCallConfig.allowUnpaidGeminiDemoCaptions && explicitUserConsent;
     _fallbackActive = false;
     resumeUser();
   }

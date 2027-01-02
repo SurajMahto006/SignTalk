@@ -33,21 +33,43 @@ class ContactsService extends ChangeNotifier {
   StreamSubscription<List<Map<String, dynamic>>>? _outgoingSub;
   AuthUser? _boundUser;
   void Function(ContactRequest request)? _onIncomingNotification;
+  Set<String> _blockedHandles = const {};
   bool isSyncing = false;
+
+  void updateBlockedHandles(Set<String> blocked) {
+    final next = {for (final b in blocked) b.trim().toLowerCase().replaceAll('@', '')};
+    if (next.length == _blockedHandles.length && next.containsAll(_blockedHandles)) {
+      return;
+    }
+    _blockedHandles = next;
+    if (isCloudBound) {
+      _rebuildFromCloudDocs();
+    } else {
+      notifyListeners();
+    }
+  }
 
   bool get isCloudBound => _boundUser != null && CloudDatabase.instance.ready;
 
-  List<ContactItem> get savedContacts => List.unmodifiable(_contacts);
+  List<ContactItem> get savedContacts => List.unmodifiable(
+    _contacts.where((c) => !_blockedHandles.contains(c.username.toLowerCase())),
+  );
 
   List<ContactRequest> get incomingRequests => List.unmodifiable(
         _requests.where(
-          (r) => r.isIncoming && r.status == ContactRequestStatus.pending,
+          (r) =>
+              r.isIncoming &&
+              r.status == ContactRequestStatus.pending &&
+              !_blockedHandles.contains(r.user.username.toLowerCase()),
         ),
       );
 
   List<ContactRequest> get outgoingRequests => List.unmodifiable(
         _requests.where(
-          (r) => !r.isIncoming && r.status == ContactRequestStatus.pending,
+          (r) =>
+              !r.isIncoming &&
+              r.status == ContactRequestStatus.pending &&
+              !_blockedHandles.contains(r.user.username.toLowerCase()),
         ),
       );
 
@@ -373,20 +395,29 @@ class ContactsService extends ChangeNotifier {
       if (docPhoto.isNotEmpty) photoUrl = docPhoto;
       final docUid = (doc['authUid'] as String? ?? '').trim();
       if (docUid.isNotEmpty) authUid = docUid;
-      online = doc['online'] == true;
-      lastSeen = _parseDate(doc['lastSeen']) ?? lastSeen;
-      heartbeatAt = _parseDate(doc['heartbeatAt']) ?? heartbeatAt;
+      final shareOnline = doc['shareOnline'] != false;
+      final shareLastSeen = doc['shareLastSeen'] != false;
+      online = shareOnline && doc['online'] == true;
+      lastSeen = shareLastSeen ? (_parseDate(doc['lastSeen']) ?? lastSeen) : null;
+      heartbeatAt = shareOnline ? (_parseDate(doc['heartbeatAt']) ?? heartbeatAt) : null;
     }
 
     if (ws != null) {
-      if (ws.online) {
+      final shareOnline = doc == null || doc['shareOnline'] != false;
+      final shareLastSeen = doc == null || doc['shareLastSeen'] != false;
+      if (ws.online && shareOnline) {
         online = true;
         heartbeatAt = DateTime.now();
         lastSeen = DateTime.now();
-      } else if (ws.lastSeen != null &&
-          (heartbeatAt == null || !heartbeatAt.isAfter(ws.lastSeen!))) {
+      } else if (!ws.online) {
         online = false;
-        lastSeen = ws.lastSeen;
+        if (shareLastSeen &&
+            ws.lastSeen != null &&
+            (heartbeatAt == null || !heartbeatAt.isAfter(ws.lastSeen!))) {
+          lastSeen = ws.lastSeen;
+        } else if (!shareLastSeen) {
+          lastSeen = null;
+        }
       }
     }
 
@@ -466,7 +497,10 @@ class ContactsService extends ChangeNotifier {
     );
     return [
       for (final row in rows)
-        ContactItem(
+        if (!_blockedHandles.contains(
+          (row['username'] as String? ?? '').trim().toLowerCase(),
+        ))
+          ContactItem(
           id: 'user_${row['username']}',
           username: (row['username'] as String? ?? '').trim().toLowerCase(),
           name: (row['name'] as String? ?? row['username'] ?? 'User').trim(),

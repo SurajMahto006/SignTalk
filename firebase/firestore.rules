@@ -21,6 +21,68 @@ rules_version = '2';
 //   - online: bool (required)
 //   - lastSeen: timestamp (optional)
 //   - heartbeatAt: timestamp (optional)
+//   - searchable: bool (optional)
+//   - allowRequests: bool (optional)
+//   - shareOnline: bool (optional)
+//   - shareLastSeen: bool (optional)
+//
+// Collection: user_privacy/{authUid}
+// Document ID: {authUid} (owner-only synced privacy & safety preferences)
+// Fields:
+//   - authUid: string (required, immutable, == request.auth.uid)
+//   - userId: string (optional, size <= 64)
+//   - shareOnlineStatus, shareLastSeen, profileSearchable, contactsOnlyCalls,
+//     allowContactRequests, readReceiptsEnabled, externalAiEnabled,
+//     shareDiagnostics, notifyIncomingCalls, notifyRequests,
+//     highContrastCaptions, aiConsentAccepted: bool (optional)
+//   - captionScale: string (optional, 'small' | 'medium' | 'large')
+//   - aiConsentUpdatedAt: timestamp|string (optional, string size <= 64)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: blocks/{blockId}
+// Document ID: "<blockerUid>__<blockedUid>"
+// Fields:
+//   - blockerUid: string (required, == request.auth.uid)
+//   - blockerUserId: string (optional, size <= 64)
+//   - blockedUid: string (required, != blockerUid, size <= 128)
+//   - blockedUserId: string (optional, size <= 64)
+//   - blockedName: string (optional, size <= 100)
+//   - reason: string (optional, size <= 500)
+//   - createdAt: timestamp (optional)
+//   - clientCreatedAt: string (optional, size <= 64)
+//
+// Collection: safety_reports/{reportId}
+// Document ID: ^rep-[a-zA-Z0-9_-]{8,64}$
+// Fields:
+//   - reportId: string (optional, == {reportId})
+//   - reporterUid: string (required, == request.auth.uid)
+//   - reporterUserId: string (optional, size <= 64)
+//   - category: string (required, allowed safety report category enum)
+//   - targetType: string (required, 'user' | 'message' | 'call')
+//   - targetUserId: string (optional, size <= 64)
+//   - targetUid: string (optional, size <= 128)
+//   - targetMessageId: string (optional, size <= 128)
+//   - targetCallId: string (optional, size <= 128)
+//   - description: string (required, size <= 1000)
+//   - evidenceSnippet: string (optional, size <= 300)
+//   - status: string (required, == 'submitted')
+//   - createdAt: timestamp (optional)
+//   - clientCreatedAt: string (optional, size <= 64)
+//
+// Collection: feedback_reports/{reportId}
+// Document ID: ^fb-[a-zA-Z0-9_-]{8,64}$
+// Fields:
+//   - reportId: string (optional, == {reportId})
+//   - reporterUid: string (required, == request.auth.uid)
+//   - reporterUserId: string (optional, size <= 64)
+//   - kind: string (required, 'feedback' | 'bug')
+//   - title: string (required, size <= 120)
+//   - description: string (required, size <= 1500)
+//   - appVersion: string (optional, size <= 32)
+//   - includeDiagnostics: bool (required)
+//   - diagnosticsSummary: string (optional, size <= 600)
+//   - createdAt: timestamp (optional)
+//   - clientCreatedAt: string (optional, size <= 64)
 //
 // Collection: contact_requests/{pairId}
 // Document ID: "<userA>__<userB>"
@@ -141,6 +203,36 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || data[field] is timestamp;
     }
 
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isNotBlockedUids(uidA, uidB) {
+      return uidA is string
+        && uidB is string
+        && uidA.size() > 0
+        && uidB.size() > 0
+        && !exists(/databases/$(database)/documents/blocks/$(uidA + '__' + uidB))
+        && !exists(/databases/$(database)/documents/blocks/$(uidB + '__' + uidA));
+    }
+
+    function targetAllowsRequests(toUserId) {
+      let profile = get(/databases/$(database)/documents/public_profiles/$(toUserId)).data;
+      return !('allowRequests' in profile) || profile.allowRequests == true;
+    }
+
+    function isConversationDocUnblocked(conv) {
+      return !('participantUids' in conv)
+        || !(conv.participantUids is list)
+        || conv.participantUids.size() != 2
+        || isNotBlockedUids(conv.participantUids[0], conv.participantUids[1]);
+    }
+
+    function isConversationUnblockedIfExists(pairId) {
+      return !exists(/databases/$(database)/documents/conversations/$(pairId))
+        || isConversationDocUnblocked(get(/databases/$(database)/documents/conversations/$(pairId)).data);
+    }
+
     // ===============================================================
     // Domain Validators
     // ===============================================================
@@ -158,7 +250,8 @@ service cloud.firestore {
     function isValidPublicProfile(data, username) {
       return data.keys().hasOnly([
           'username', 'name', 'role', 'photoUrl',
-          'authUid', 'online', 'lastSeen', 'heartbeatAt'
+          'authUid', 'online', 'lastSeen', 'heartbeatAt',
+          'searchable', 'allowRequests', 'shareOnline', 'shareLastSeen'
         ])
         && data.keys().hasAll(['username', 'name', 'role', 'photoUrl', 'authUid', 'online'])
         && data.username == username
@@ -168,7 +261,120 @@ service cloud.firestore {
         && data.photoUrl is string && data.photoUrl.size() <= 1000
         && data.online is bool
         && isOptionalTimestamp(data, 'lastSeen')
-        && isOptionalTimestamp(data, 'heartbeatAt');
+        && isOptionalTimestamp(data, 'heartbeatAt')
+        && isOptionalBool(data, 'searchable')
+        && isOptionalBool(data, 'allowRequests')
+        && isOptionalBool(data, 'shareOnline')
+        && isOptionalBool(data, 'shareLastSeen');
+    }
+
+    function isValidUserPrivacy(data, authUid) {
+      return data.keys().hasOnly([
+          'authUid', 'userId',
+          'shareOnlineStatus', 'shareLastSeen', 'profileSearchable',
+          'contactsOnlyCalls', 'allowContactRequests', 'readReceiptsEnabled',
+          'externalAiEnabled', 'shareDiagnostics', 'notifyIncomingCalls',
+          'notifyRequests', 'captionScale', 'highContrastCaptions',
+          'aiConsentAccepted', 'aiConsentUpdatedAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['authUid'])
+        && data.authUid is string
+        && data.authUid == authUid
+        && data.authUid == request.auth.uid
+        && isOptionalBoundedString(data, 'userId', 64)
+        && isOptionalBool(data, 'shareOnlineStatus')
+        && isOptionalBool(data, 'shareLastSeen')
+        && isOptionalBool(data, 'profileSearchable')
+        && isOptionalBool(data, 'contactsOnlyCalls')
+        && isOptionalBool(data, 'allowContactRequests')
+        && isOptionalBool(data, 'readReceiptsEnabled')
+        && isOptionalBool(data, 'externalAiEnabled')
+        && isOptionalBool(data, 'shareDiagnostics')
+        && isOptionalBool(data, 'notifyIncomingCalls')
+        && isOptionalBool(data, 'notifyRequests')
+        && (!('captionScale' in data) || (data.captionScale is string && data.captionScale in ['small', 'medium', 'large']))
+        && isOptionalBool(data, 'highContrastCaptions')
+        && isOptionalBool(data, 'aiConsentAccepted')
+        && (!('aiConsentUpdatedAt' in data) || data.aiConsentUpdatedAt == null || data.aiConsentUpdatedAt is timestamp || (data.aiConsentUpdatedAt is string && data.aiConsentUpdatedAt.size() <= 64))
+        && isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidBlock(data) {
+      return data.keys().hasOnly([
+          'blockerUid', 'blockerUserId', 'blockedUid', 'blockedUserId',
+          'blockedName', 'reason', 'createdAt', 'clientCreatedAt'
+        ])
+        && data.keys().hasAll(['blockerUid', 'blockedUid'])
+        && data.blockerUid is string
+        && data.blockerUid.size() > 0
+        && data.blockerUid.size() <= 128
+        && data.blockedUid is string
+        && data.blockedUid.size() > 0
+        && data.blockedUid.size() <= 128
+        && data.blockerUid == request.auth.uid
+        && data.blockedUid != request.auth.uid
+        && isOptionalBoundedString(data, 'blockerUserId', 64)
+        && isOptionalBoundedString(data, 'blockedUserId', 64)
+        && isOptionalBoundedString(data, 'blockedName', 100)
+        && isOptionalBoundedString(data, 'reason', 500)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalBoundedString(data, 'clientCreatedAt', 64);
+    }
+
+    function isValidSafetyReport(data, reportId) {
+      return data.keys().hasOnly([
+          'reportId', 'reporterUid', 'reporterUserId', 'category', 'targetType',
+          'targetUserId', 'targetUid', 'targetMessageId', 'targetCallId',
+          'description', 'evidenceSnippet', 'status', 'createdAt', 'clientCreatedAt'
+        ])
+        && data.keys().hasAll(['reporterUid', 'category', 'targetType', 'description', 'status'])
+        && (!('reportId' in data) || (data.reportId is string && data.reportId == reportId))
+        && data.reporterUid is string
+        && data.reporterUid == request.auth.uid
+        && isOptionalBoundedString(data, 'reporterUserId', 64)
+        && data.category is string
+        && data.category in [
+          'harassment', 'hate', 'threats', 'impersonation', 'fraud', 'spam',
+          'non_consensual_recording', 'child_safety', 'sexual_exploitation',
+          'privacy_violation', 'inappropriate', 'call_issue', 'other'
+        ]
+        && data.targetType is string
+        && data.targetType in ['user', 'message', 'call']
+        && isOptionalBoundedString(data, 'targetUserId', 64)
+        && isOptionalBoundedString(data, 'targetUid', 128)
+        && isOptionalBoundedString(data, 'targetMessageId', 128)
+        && isOptionalBoundedString(data, 'targetCallId', 128)
+        && data.description is string
+        && data.description.size() <= 1000
+        && isOptionalBoundedString(data, 'evidenceSnippet', 300)
+        && data.status is string
+        && data.status == 'submitted'
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalBoundedString(data, 'clientCreatedAt', 64);
+    }
+
+    function isValidFeedbackReport(data, reportId) {
+      return data.keys().hasOnly([
+          'reportId', 'reporterUid', 'reporterUserId', 'kind', 'title',
+          'description', 'appVersion', 'includeDiagnostics', 'diagnosticsSummary',
+          'createdAt', 'clientCreatedAt'
+        ])
+        && data.keys().hasAll(['reporterUid', 'kind', 'title', 'description', 'includeDiagnostics'])
+        && (!('reportId' in data) || (data.reportId is string && data.reportId == reportId))
+        && data.reporterUid is string
+        && data.reporterUid == request.auth.uid
+        && isOptionalBoundedString(data, 'reporterUserId', 64)
+        && data.kind is string
+        && data.kind in ['feedback', 'bug']
+        && data.title is string
+        && data.title.size() <= 120
+        && data.description is string
+        && data.description.size() <= 1500
+        && isOptionalBoundedString(data, 'appVersion', 32)
+        && data.includeDiagnostics is bool
+        && isOptionalBoundedString(data, 'diagnosticsSummary', 600)
+        && isOptionalTimestamp(data, 'createdAt')
+        && isOptionalBoundedString(data, 'clientCreatedAt', 64);
     }
 
     function isValidContactRequest(data) {
@@ -498,7 +704,49 @@ service cloud.firestore {
         && resource.data.uid == request.auth.uid
         && isValidHandle(request.resource.data)
         && request.resource.data.uid == resource.data.uid;
-      allow delete: if false;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Owner-only synced privacy and safety preferences.
+    match /user_privacy/{authUid} {
+      allow get, delete: if signedIn() && request.auth.uid == authUid;
+      allow list: if false;
+      allow create, update: if signedIn()
+        && request.auth.uid == authUid
+        && isValidUserPrivacy(request.resource.data, authUid);
+    }
+
+    // Per-user block records used for cross-collection enforcement.
+    match /blocks/{blockId} {
+      allow get: if signedIn() && (resource == null || resource.data.blockerUid == request.auth.uid);
+      allow list: if signedIn() && resource.data.blockerUid == request.auth.uid;
+      allow create: if signedIn()
+        && blockId == request.auth.uid + '__' + request.resource.data.blockedUid
+        && request.resource.data.blockerUid == request.auth.uid
+        && request.resource.data.blockedUid != request.auth.uid
+        && isValidBlock(request.resource.data);
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.blockerUid == request.auth.uid;
+    }
+
+    // User safety/abuse reports (immutable after submission).
+    match /safety_reports/{reportId} {
+      allow get, list: if signedIn() && resource.data.reporterUid == request.auth.uid;
+      allow create: if signedIn()
+        && reportId.matches('^rep-[a-zA-Z0-9_-]{8,64}$')
+        && request.resource.data.reporterUid == request.auth.uid
+        && isValidSafetyReport(request.resource.data, reportId);
+      allow update, delete: if false;
+    }
+
+    // User feedback and bug reports (immutable after submission).
+    match /feedback_reports/{reportId} {
+      allow get, list: if signedIn() && resource.data.reporterUid == request.auth.uid;
+      allow create: if signedIn()
+        && reportId.matches('^fb-[a-zA-Z0-9_-]{8,64}$')
+        && request.resource.data.reporterUid == request.auth.uid
+        && isValidFeedbackReport(request.resource.data, reportId);
+      allow update, delete: if false;
     }
 
     // Public searchable directory (no email, phone, or private credentials).
@@ -533,7 +781,9 @@ service cloud.firestore {
         && request.resource.data.fromAuthUid == request.auth.uid
         && request.resource.data.status == 'pending'
         && exists(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUserId))
-        && get(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUserId)).data.authUid == request.resource.data.toAuthUid;
+        && get(/databases/$(database)/documents/public_profiles/$(request.resource.data.toUserId)).data.authUid == request.resource.data.toAuthUid
+        && isNotBlockedUids(request.resource.data.fromAuthUid, request.resource.data.toAuthUid)
+        && targetAllowsRequests(request.resource.data.toUserId);
       allow update: if signedIn()
         && resource.data.toAuthUid == request.auth.uid
         && resource.data.status == 'pending'
@@ -541,7 +791,8 @@ service cloud.firestore {
         && request.resource.data.status in ['accepted', 'declined']
         && areImmutableFieldsUnchanged([
           'pairId', 'fromAuthUid', 'toAuthUid', 'fromUserId', 'toUserId', 'createdAt'
-        ]);
+        ])
+        && isNotBlockedUids(resource.data.fromAuthUid, resource.data.toAuthUid);
       allow delete: if signedIn() && (
         resource.data.fromAuthUid == request.auth.uid
         || resource.data.toAuthUid == request.auth.uid
@@ -561,6 +812,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isAcceptedConnection(pairId);
         allow create: if isAcceptedConnection(pairId)
+          && isConversationUnblockedIfExists(pairId)
           && isValidConversationMessage(request.resource.data)
           && request.resource.data.senderAuthUid == request.auth.uid
           && (!('reactions' in request.resource.data) || request.resource.data.reactions.size() == 0)
@@ -570,6 +822,7 @@ service cloud.firestore {
           && (!('deletedAt' in request.resource.data) || request.resource.data.deletedAt == null)
           && (!('editedAt' in request.resource.data) || request.resource.data.editedAt == null);
         allow update: if isAcceptedConnection(pairId)
+          && isConversationUnblockedIfExists(pairId)
           && isValidConversationMessage(request.resource.data)
           && (
             isValidMessageEdit()
@@ -590,7 +843,8 @@ service cloud.firestore {
       allow create: if signedIn()
         && callId.matches('^call-[a-zA-Z0-9_-]{8,64}$')
         && isValidCall(request.resource.data, callId)
-        && request.resource.data.callerUid == request.auth.uid;
+        && request.resource.data.callerUid == request.auth.uid
+        && isNotBlockedUids(request.resource.data.callerUid, request.resource.data.recipientUid);
       allow update: if signedIn()
         && request.auth.uid in resource.data.participantUids
         && isValidCall(request.resource.data, callId)

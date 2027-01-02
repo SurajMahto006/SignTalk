@@ -91,6 +91,9 @@ class CallPresence {
   bool _forceTokenRefresh = false;
   int _generation = 0;
   List<String> _watchedUserIds = const [];
+  Set<String> _blockedUserIds = const {};
+  bool _shareOnline = true;
+  bool _shareLastSeen = true;
   Completer<({bool delivered, String reason, String? existingRoomId})>? _inviteWait;
   Completer<({bool delivered, bool queued})>? _chatWait;
   final List<String> _recentIncomingRoomIds = <String>[];
@@ -161,6 +164,34 @@ class CallPresence {
     _watchedUserIds = cleaned;
     if (_channel == null || _userId == null || cleaned.isEmpty) return;
     _send({'type': 'presence_subscribe', 'userIds': cleaned});
+  }
+
+  void syncBlockedUsers(Iterable<String> handles) {
+    _blockedUserIds = {
+      for (final raw in handles)
+        if (callUserKey(raw).isNotEmpty) callUserKey(raw),
+    };
+    if (_channel == null || _userId == null) return;
+    _send({'type': 'block_sync', 'blockedUserIds': _blockedUserIds.toList()});
+  }
+
+  void setPresencePrivacy({
+    required bool shareOnline,
+    required bool shareLastSeen,
+  }) {
+    _shareOnline = shareOnline;
+    _shareLastSeen = shareLastSeen;
+    if (_channel == null || _userId == null) return;
+    _send({
+      'type': 'privacy_sync',
+      'shareOnline': _shareOnline,
+      'shareLastSeen': _shareLastSeen,
+    });
+  }
+
+  bool _isBlockedSender(String senderId) {
+    final key = callUserKey(senderId);
+    return key.isNotEmpty && _blockedUserIds.contains(key);
   }
 
   Future<({bool delivered, String reason, String? existingRoomId})> inviteWithReason({
@@ -359,6 +390,14 @@ class CallPresence {
       if (msg is! Map) return;
       switch (msg['type']) {
         case 'registered':
+          if (_blockedUserIds.isNotEmpty) {
+            _send({'type': 'block_sync', 'blockedUserIds': _blockedUserIds.toList()});
+          }
+          _send({
+            'type': 'privacy_sync',
+            'shareOnline': _shareOnline,
+            'shareLastSeen': _shareLastSeen,
+          });
           if (_watchedUserIds.isNotEmpty) {
             _send({'type': 'presence_subscribe', 'userIds': _watchedUserIds});
           }
@@ -417,7 +456,9 @@ class CallPresence {
         case 'chat':
           final fromUserId = msg['fromUserId']?.toString() ?? '';
           final body = msg['body']?.toString().trim() ?? '';
-          if (fromUserId.isEmpty || body.isEmpty) break;
+          if (fromUserId.isEmpty || body.isEmpty || _isBlockedSender(fromUserId)) {
+            break;
+          }
           _chats.add(
             LiveChatMessage(
               fromUserId: fromUserId,
@@ -429,7 +470,9 @@ class CallPresence {
         case 'incoming_call':
           final fromUserId = msg['fromUserId']?.toString() ?? '';
           final roomId = msg['roomId']?.toString() ?? '';
-          if (fromUserId.isEmpty || roomId.isEmpty) return;
+          if (fromUserId.isEmpty || roomId.isEmpty || _isBlockedSender(fromUserId)) {
+            return;
+          }
           if (_recentIncomingRoomIds.contains(roomId)) return;
           _recentIncomingRoomIds.add(roomId);
           if (_recentIncomingRoomIds.length > 32) {

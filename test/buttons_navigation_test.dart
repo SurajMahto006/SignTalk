@@ -41,7 +41,7 @@ void main() {
       await tester.tap(profileBtn);
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsWidgets);
-      expect(find.text('Accessibility'), findsOneWidget);
+      expect(find.text('Account and preferences'), findsOneWidget);
 
       // 3. Navigate back to Home via bottom nav
       final homeNav = find.text('Home');
@@ -76,7 +76,7 @@ void main() {
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
-      expect(find.text('Accessibility'), findsOneWidget);
+      expect(find.text('Account and preferences'), findsOneWidget);
 
       // Verify the chat screen uses persistent history after navigation.
       await tester.tap(find.text('Chats'));

@@ -16,6 +16,7 @@ import '../services/media/camera_preview_service.dart';
 import '../services/notices/notice_center.dart';
 import '../services/permissions/device_permission_status.dart';
 import '../services/preferences/sign_talk_preferences.dart';
+import '../services/privacy/privacy_safety_service.dart';
 import '../services/speech/speech_recognition_service.dart';
 import '../services/speech/text_to_speech_service.dart';
 import '../theme/sign_talk_theme.dart';
@@ -30,6 +31,7 @@ class SignTalkApp extends StatefulWidget {
 }
 
 class _SignTalkAppState extends State<SignTalkApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   final SignTalkPreferences _preferences = SignTalkPreferences.instance;
   final AuthService _authService = AuthService.instance;
   final ContactsService _contactsService = ContactsService();
@@ -44,12 +46,27 @@ class _SignTalkAppState extends State<SignTalkApp> {
   final DevicePermissionStatus _permissionStatus = DevicePermissionStatus();
   final ConversationDraft _conversationDraft = ConversationDraft();
   final ActivityLogService _activityLogs = ActivityLogService();
+  final PrivacySafetyService _privacySafety = PrivacySafetyService();
   late final SmoothedIslRecognitionService _islRecognition =
       SmoothedIslRecognitionService(createIslRecognitionAdapter());
+
+  bool _wasAuthenticated = false;
+
+  void _onAuthChanged() {
+    final authed = _authService.isAuthenticated;
+    if (_wasAuthenticated && !authed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      });
+    }
+    _wasAuthenticated = authed;
+  }
 
   @override
   void initState() {
     super.initState();
+    _wasAuthenticated = _authService.isAuthenticated;
+    _authService.addListener(_onAuthChanged);
     _preferences.load();
     _authService.load();
     _activityLogs.load();
@@ -58,10 +75,12 @@ class _SignTalkAppState extends State<SignTalkApp> {
     _conversations.load();
     _favoriteSigns.load();
     _notices.load();
+    _privacySafety.load();
   }
 
   @override
   void dispose() {
+    _authService.removeListener(_onAuthChanged);
     _speechRecognition.dispose();
     _cameraPreview.dispose();
     _contactsService.dispose();
@@ -73,6 +92,7 @@ class _SignTalkAppState extends State<SignTalkApp> {
     _activityLogs.dispose();
     _permissionStatus.dispose();
     _textToSpeech.dispose();
+    _privacySafety.dispose();
     super.dispose();
   }
 
@@ -93,6 +113,7 @@ class _SignTalkAppState extends State<SignTalkApp> {
       conversationDraft: _conversationDraft,
       islRecognition: _islRecognition,
       activityLogs: _activityLogs,
+      privacySafety: _privacySafety,
       child: ListenableBuilder(
         listenable: Listenable.merge([
           _preferences,
@@ -100,6 +121,7 @@ class _SignTalkAppState extends State<SignTalkApp> {
         ]),
         builder: (context, _) {
           return MaterialApp(
+            navigatorKey: _navigatorKey,
             title: 'SignTalk',
             debugShowCheckedModeBanner: false,
             theme: SignTalkTheme.light,

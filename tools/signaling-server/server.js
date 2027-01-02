@@ -27,6 +27,9 @@ const inboxes = new Map();
 const userSockets = new Map();
 const lastSeenByUser = new Map();
 const inboxOwners = new Map();
+const blockedByUser = new Map();
+const userPrivacy = new Map();
+const actionRateLimits = new Map();
 const roomAccess = new Map();
 const activeCalls = new Map();
 const userActiveCall = new Map();
@@ -194,15 +197,43 @@ function sendToUser(userId, payload, exceptWs = null) {
   return sent;
 }
 
+function isBlockedPair(userA, userB) {
+  const a = room.normalizeUserId(userA);
+  const b = room.normalizeUserId(userB);
+  if (!a || !b) return false;
+  return Boolean(blockedByUser.get(a)?.has(b) || blockedByUser.get(b)?.has(a));
+}
+
+function checkRateLimit(bucketKey, maxCount, windowMs) {
+  const now = Date.now();
+  const entry = actionRateLimits.get(bucketKey);
+  if (!entry || now - entry.start > windowMs) {
+    actionRateLimits.set(bucketKey, { start: now, count: 1 });
+    return true;
+  }
+  if (entry.count >= maxCount) return false;
+  entry.count += 1;
+  return true;
+}
+
 function broadcastPresence(userId, online) {
   if (!userId) return;
+  const priv = userPrivacy.get(userId) || { shareOnline: true, shareLastSeen: true };
+  const effectiveOnline = priv.shareOnline === false ? false : Boolean(online);
   const lastSeen = new Date().toISOString();
-  if (!online) {
+  if (!effectiveOnline && priv.shareLastSeen !== false) {
     lastSeenByUser.set(userId, lastSeen);
   }
-  const event = JSON.stringify({ type: 'presence', userId, online, lastSeen });
+  const eventPayload = {
+    type: 'presence',
+    userId,
+    online: effectiveOnline,
+    lastSeen: priv.shareLastSeen === false ? null : (effectiveOnline ? lastSeen : (lastSeenByUser.get(userId) || lastSeen)),
+  };
+  const event = JSON.stringify(eventPayload);
   for (const client of wss.clients) {
     if (client.readyState !== WebSocket.OPEN || !client.inboxUserId) continue;
+    if (isBlockedPair(userId, client.inboxUserId)) continue;
     if (client.presenceWatch && client.presenceWatch.has(userId)) {
       try {
         client.send(event);
@@ -401,6 +432,29 @@ wss.on('connection', (ws, req) => {
       })();
     }
 
+    if (msg.type === 'block_sync') {
+      if (!ws.inboxUserId) return;
+      const list = Array.isArray(msg.blockedUserIds) ? msg.blockedUserIds : [];
+      const next = new Set();
+      for (const rawId of list.slice(0, 200)) {
+        const clean = room.normalizeUserId(rawId);
+        if (clean && clean !== ws.inboxUserId) next.add(clean);
+      }
+      blockedByUser.set(ws.inboxUserId, next);
+      broadcastPresence(ws.inboxUserId, false);
+      return;
+    }
+
+    if (msg.type === 'privacy_sync') {
+      if (!ws.inboxUserId) return;
+      const shareOnline = msg.shareOnline !== false;
+      const shareLastSeen = msg.shareLastSeen !== false;
+      userPrivacy.set(ws.inboxUserId, { shareOnline, shareLastSeen });
+      if (!shareLastSeen) lastSeenByUser.delete(ws.inboxUserId);
+      broadcastPresence(ws.inboxUserId, shareOnline);
+      return;
+    }
+
     if (msg.type === 'presence_subscribe' || msg.type === 'presence_query') {
       if (!ws.inboxUserId) return;
       const list = Array.isArray(msg.userIds) ? msg.userIds : [];
@@ -408,14 +462,15 @@ wss.on('connection', (ws, req) => {
       const snapshot = {};
       for (const rawId of list.slice(0, 100)) {
         const clean = room.normalizeUserId(rawId);
-        if (!clean) continue;
+        if (!clean || isBlockedPair(ws.inboxUserId, clean)) continue;
         if (msg.type === 'presence_subscribe') {
           ws.presenceWatch.add(clean);
         }
-        const live = room.inboxPeers(userSockets, inboxes, clean).length > 0;
+        const priv = userPrivacy.get(clean) || { shareOnline: true, shareLastSeen: true };
+        const live = priv.shareOnline !== false && room.inboxPeers(userSockets, inboxes, clean).length > 0;
         snapshot[clean] = {
           online: live,
-          lastSeen: lastSeenByUser.get(clean) || null,
+          lastSeen: priv.shareLastSeen === false ? null : (lastSeenByUser.get(clean) || null),
         };
       }
       ws.send(JSON.stringify({ type: 'presence_snapshot', users: snapshot }));
@@ -425,6 +480,14 @@ wss.on('connection', (ws, req) => {
     if (msg.type === 'invite') {
       if (!ws.inboxUserId) {
         ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '', reason: 'unregistered' }));
+        return;
+      }
+      if (!checkRateLimit(`invite:${ws.inboxUserId}`, 6, 60000)) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '', reason: 'rate_limited' }));
+        return;
+      }
+      if (isBlockedPair(ws.inboxUserId, msg.toUserId)) {
+        ws.send(JSON.stringify({ type: 'invite_result', delivered: false, roomId: '', reason: 'blocked' }));
         return;
       }
       const peersForTarget = room.inboxPeers(userSockets, inboxes, msg.toUserId);
@@ -578,6 +641,14 @@ wss.on('connection', (ws, req) => {
     if (msg.type === 'chat') {
       if (!ws.inboxUserId) {
         ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false, error: 'Register handle before messaging' }));
+        return;
+      }
+      if (!checkRateLimit(`chat:${ws.inboxUserId}`, 40, 30000)) {
+        ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false, error: 'Slow down sending messages' }));
+        return;
+      }
+      if (isBlockedPair(ws.inboxUserId, msg.toUserId)) {
+        ws.send(JSON.stringify({ type: 'chat_result', delivered: false, queued: false, error: 'Blocked user' }));
         return;
       }
       const body = typeof msg.body === 'string' ? msg.body.trim().slice(0, 500) : '';
