@@ -64,7 +64,9 @@ async function run() {
     pModel.on('pageerror', (e) => modelErrors.push(e.message));
     pModel.on('console', (m) => {
       if (m.type() === 'error') modelErrors.push(m.text());
-      else if (m.text().includes('[SignSence]')) console.log('[browser]', m.text());
+      else if (m.text().includes('[SignSence]') || m.text().includes('[SignTalk][ISL]')) {
+        console.log('[browser]', m.text());
+      }
     });
 
     await pModel.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
@@ -142,6 +144,14 @@ async function run() {
     async function createCallHarnessPage(name, roomId, participantId) {
       const page = await browser.newPage({ viewport: { width: 520, height: 760 } });
       page.on('pageerror', (e) => console.log(`[${name} pageerror]`, e.message));
+      // Stub Flutter bootstrap in this panel harness so main.dart.js does not race
+      // to set __signTalkNativeSignSenseUi = true and disable the fallback panel.
+      await page.route('**/main.dart.js', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/javascript', body: '// stubbed by smoke harness' }),
+      );
+      await page.route('**/flutter_bootstrap.js', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/javascript', body: '// stubbed by smoke harness' }),
+      );
       // Serve a tiny harness page on the same origin that loads the real SignTalk scripts
       // and mounts real RTCVideoRenderer-<id> video elements + a real WebSocket room connection.
       await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
@@ -317,7 +327,136 @@ async function run() {
     );
     assert.equal(sentVideoAttempt, false);
 
-    console.log('[PASS] All real Chrome LiteRT.js + MediaPipe + two-participant call tests passed!');
+    // Test bidirectional simultaneous signing: B sends seq=1 -> A receives it cleanly!
+    await pageB.evaluate(() => {
+      globalThis.SignTalkSignSensePanel.sendIslCaption({
+        text: 'GOOD',
+        rawLabel: 'THUMBS UP',
+        confidence: 0.96,
+        timestamp: 1767180003000,
+        isFinal: true,
+        seq: 1,
+        handsDetected: 1,
+        source: 'signsense',
+      });
+    });
+    await waitFor(
+      () => pageA.evaluate(() =>
+        globalThis.SignTalkSignSensePanel.getState().history.some((e) => e.origin === 'isl' && e.text === 'GOOD' && !e.isLocal),
+      ),
+      'A receives B final ISL caption GOOD (bidirectional)',
+    );
+
+    // Test Auto Speak ISL toggle, language switcher, manual TTS, partial suppression,
+    // incoming final ISL TTS, and persistence across browser reload.
+    const ttsLogs = [];
+    pageB.on('console', (m) => {
+      if (m.text().includes('[SignTalk][TTS]')) ttsLogs.push(m.text());
+    });
+    const ttsCfg = await pageB.evaluate(() => {
+      // Spy on speechSynthesis.speak while preserving native behavior
+      const spoken = [];
+      const synth = globalThis.speechSynthesis;
+      if (synth && !synth.__stSpied) {
+        const origSpeak = synth.speak.bind(synth);
+        synth.speak = (u) => {
+          spoken.push({ text: u.text, lang: u.lang, volume: u.volume });
+          try { return origSpeak(u); } catch (_) {}
+        };
+        synth.__stSpied = true;
+      }
+      globalThis.__stSpoken = spoken;
+      const p = globalThis.SignTalkSignSensePanel;
+      p.setAutoSpeakIsl(false);
+      p.setTtsLang('hi-IN');
+      const off = p.getState();
+      // Should NOT speak while Auto Speak ISL is disabled
+      const skippedWhileOff = p.speakText('SHOULD NOT SPEAK', { forceManual: false });
+      p.setAutoSpeakIsl(true);
+      // Should speak English & Hindi manually / on final
+      const spokeEn = p.speakText('Hello sign test', { forceManual: true });
+      const spokeHi = p.speakText('नमस्ते', { forceManual: false });
+      return {
+        offAuto: off.autoSpeakIsl,
+        skippedWhileOff,
+        spokeEn,
+        spokeHi,
+        spoken,
+        ttsStatus: p.getTtsStatus(),
+      };
+    });
+    assert.equal(ttsCfg.offAuto, false);
+    assert.equal(ttsCfg.skippedWhileOff, false, 'Auto Speak OFF must block automatic ISL speech');
+    assert.equal(ttsCfg.spokeEn, true);
+    assert.equal(ttsCfg.spokeHi, true);
+    assert.ok(ttsCfg.spoken.some((u) => u.text === 'Hello sign test'), 'Manual English TTS must call speechSynthesis.speak');
+    assert.ok(ttsCfg.spoken.some((u) => u.text === 'नमस्ते'), 'Hindi ISL TTS must call speechSynthesis.speak');
+    assert.equal(ttsCfg.ttsStatus.ttsLang, 'hi-IN');
+
+    // Verify incoming partial ISL caption does NOT trigger TTS, while final does
+    const beforePartialCount = await pageB.evaluate(() => globalThis.__stSpoken.length);
+    await pageA.evaluate(() => {
+      globalThis.SignTalkSignSensePanel.sendIslCaption({
+        text: 'PARTIAL_ONLY',
+        confidence: 0.6,
+        timestamp: 1767180004000,
+        isFinal: false,
+        source: 'signsense',
+      });
+    });
+    await sleep(250);
+    const afterPartialCount = await pageB.evaluate(() => globalThis.__stSpoken.length);
+    assert.equal(afterPartialCount, beforePartialCount, 'Partial ISL caption must NOT trigger TTS');
+
+    await pageA.evaluate(() => {
+      globalThis.SignTalkSignSensePanel.sendIslCaption({
+        text: 'WATER',
+        rawLabel: 'DRINK - WATER',
+        confidence: 0.95,
+        timestamp: 1767180005000,
+        isFinal: true,
+        seq: 4,
+        handsDetected: 1,
+        source: 'signsense',
+      });
+    });
+    await waitFor(
+      () => pageB.evaluate(() => globalThis.__stSpoken.some((u) => u.text === 'WATER')),
+      'B speaks incoming final ISL caption WATER',
+    );
+    assert.ok(ttsLogs.some((l) => l.includes('Incoming final ISL caption')), 'Expected Incoming final ISL caption log');
+    assert.ok(ttsLogs.some((l) => l.includes('Auto Speak ISL enabled')), 'Expected Auto Speak ISL enabled log');
+    assert.ok(ttsLogs.some((l) => l.includes('Selected voice:')), 'Expected Selected voice log');
+
+    // Verify preference persistence across browser reload
+    await pageB.reload({ waitUntil: 'domcontentloaded' });
+    await waitFor(
+      () => pageB.evaluate(() => Boolean(globalThis.SignTalkSignSensePanel)),
+      'Panel reloaded after refresh',
+      10000,
+    );
+    const afterReload = await pageB.evaluate(() => globalThis.SignTalkSignSensePanel.getState());
+    assert.equal(afterReload.autoSpeakIsl, true, 'autoSpeakIsl must persist across reload');
+    assert.equal(afterReload.ttsLang, 'hi-IN', 'ttsLang must persist across reload');
+
+    // Test echo guard on local video element
+    const localMuteState = await pageA.evaluate(() => {
+      const v = document.getElementById('video_RTCVideoRenderer-local');
+      return { muted: v?.muted, volume: v?.volume };
+    });
+    assert.equal(localMuteState.muted, true, 'Local video element must stay muted');
+    assert.equal(localMuteState.volume, 0, 'Local video element volume must be 0');
+
+    // Test Flip Camera graceful handling (never throws or kills video)
+    await pageA.evaluate(async () => {
+      await globalThis.SignTalkSignSensePanel.flipCamera();
+    });
+    const flipAlive = await pageA.evaluate(() =>
+      document.getElementById('video_RTCVideoRenderer-local')?.readyState >= 2,
+    );
+    assert.equal(flipAlive, true, 'Local video must stay alive after flipCamera');
+
+    console.log('[PASS] All real Chrome LiteRT.js + MediaPipe + two-participant + bidirectional + TTS + echo + flip checks passed!');
     await pageA.close();
     await pageB.close();
   } finally {

@@ -550,6 +550,10 @@ globalThis.SignTalkIsl = {
     signSence.setPreviewCanvas(channelKey, canvas);
   },
 
+  setLocalMirrored(mirrored) {
+    return signSence.setLocalMirrored(mirrored);
+  },
+
   async predictOnImage(imageEl) {
     return signSence.predictOnImage(imageEl);
   },

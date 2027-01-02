@@ -33,6 +33,7 @@ import {
   rgbaToNormalizedRgb,
   formatSignLabel,
 } from './signsense_pipeline.js';
+import { logger } from './signtalk_logger.js';
 
 const LITERT_WASM_URL = 'https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0/wasm/';
 const MP_WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
@@ -124,6 +125,7 @@ export class SignSenceEngine {
     this.threshold = options.threshold ?? DEFAULT_THRESHOLD;
     this.emaAlpha = options.emaAlpha ?? DEFAULT_EMA_ALPHA;
     this.useCnn = options.useCnn !== false;
+    this.localMirrored = true;
 
     this.classNames = [];
     this.fusion = null;
@@ -251,7 +253,7 @@ export class SignSenceEngine {
               `${this.modelsBaseUrl}/signsence_mobilenetv2.tflite`,
             );
           } catch (cnnErr) {
-            console.warn('[SignSence] MobileNetV2 CNN failed to load; falling back to Landmark MLP only:', cnnErr);
+            logger.warn('ISL', 'MobileNetV2 CNN failed to load; falling back to Landmark MLP only', { error: cnnErr });
             this.cnnModel = null;
           }
         }
@@ -265,12 +267,12 @@ export class SignSenceEngine {
         this.videoLandmarker = await this._createHandLandmarker('VIDEO');
 
         this._setStatus('ready', `Ready (${this.modeLabel}, ${this.classNames.length} signs)`);
-        console.info(`[SignSence] Ready: ${this.modeLabel}, classes=${this.classNames.length}`);
+        logger.info('ISL', `Recognition initialized successfully: ${this.modeLabel}, classes=${this.classNames.length}`);
         return true;
       } catch (err) {
         this.lastError = String(err?.message || err);
         this._setStatus('error', `Error: ${this.lastError}`);
-        console.error('[SignSence] Init failed:', err);
+        logger.error('ISL', 'SignSence initialization failed', { error: err });
         this.initPromise = null;
         return false;
       }
@@ -512,6 +514,11 @@ export class SignSenceEngine {
     return this._consumeChannel('remote');
   }
 
+  setLocalMirrored(mirrored) {
+    this.localMirrored = Boolean(mirrored);
+    return this.localMirrored;
+  }
+
   setPreviewCanvas(channelKey, canvas) {
     const ch = this.channels[channelKey];
     if (ch) ch.previewCanvas = canvas || null;
@@ -695,7 +702,7 @@ export class SignSenceEngine {
 
     ch.lastLandmarks = res.landmarks;
     ch.lastCropBoxNorm = res.cropBoxNorm;
-    this._drawOverlay(ch, ch.key === 'local');
+    this._drawOverlay(ch, ch.key === 'local' ? this.localMirrored : false);
 
     if (res.handsDetected === 0 || !res.probs) {
       ch.smoother.update(null, 0);

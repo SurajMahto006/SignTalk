@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/cloud/cloud_database.dart';
+import '../../services/diagnostics/sign_talk_logger.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../services/webrtc/call_presence.dart';
 import '../../services/webrtc/webrtc_call_config.dart';
@@ -73,6 +73,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   DateTime? _lastSignaledRemoteAt;
   String? _lastSpokenRemoteLabel;
   DateTime? _lastSpokenRemoteAt;
+  final Map<String, ({String text, DateTime at})> _lastSpokenIslBySender = {};
   bool _callWasLogged = false;
   bool _closing = false;
   bool _connectStarted = false;
@@ -137,12 +138,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         seq: islMsg.seq,
         engineSource: islMsg.source,
       );
-      unawaited(_onRemoteGestureCaption(GestureCaptionMessage(
-        fromParticipantId: islMsg.fromParticipantId,
-        gesture: islMsg.word,
-        label: text,
-        score: islMsg.confidence,
-      )));
+      unawaited(_onRemoteGestureCaption(
+        GestureCaptionMessage(
+          fromParticipantId: islMsg.fromParticipantId,
+          gesture: islMsg.word,
+          label: text,
+          score: islMsg.confidence,
+        ),
+        fromIslStream: true,
+      ));
     });
     _typedSub = _call.speechCaptions.listen((message) {
       if (!mounted || _closing) return;
@@ -380,6 +384,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       }
       return;
     }
+    SignTalkScope.of(context).textToSpeech.primeWebSpeechFromUserGesture();
     setState(() {
       _islEnabled = true;
       _islStageLabel = 'Initializing model';
@@ -730,7 +735,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
-  Future<void> _onRemoteGestureCaption(GestureCaptionMessage msg) async {
+  Future<void> _onRemoteGestureCaption(
+    GestureCaptionMessage msg, {
+    bool fromIslStream = false,
+  }) async {
     final label = msg.label.trim();
     if (label.isEmpty || !mounted || _closing) return;
     if (_partnerWords.isEmpty ||
@@ -746,10 +754,59 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         _partnerWords,
       ),
     );
-    await _applyPartnerCaption(IncludeGlossPhrases.glossToReadable(label));
+    final readable = IncludeGlossPhrases.glossToReadable(label);
+    if (fromIslStream) {
+      await _applyPartnerIslSpeech(
+        readable,
+        senderKey: msg.fromParticipantId ?? 'partner',
+      );
+    } else {
+      await _applyPartnerCaption(readable);
+    }
   }
 
-  /// Partner word on the main video, then speak that word.
+  /// Receiver-side Auto Speak for finalized incoming ISL captions.
+  /// Controlled independently via `prefs.autoSpeakIslEnabled`.
+  Future<void> _applyPartnerIslSpeech(
+    String text, {
+    String senderKey = 'partner',
+  }) async {
+    if (!mounted || _closing) return;
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    SignTalkLogger.info('TTS', 'Incoming final ISL caption: "$clean" (from=$senderKey)');
+    final prefs = SignTalkScope.preferencesOf(context);
+    if (!prefs.autoSpeakIslEnabled) {
+      SignTalkLogger.debug('TTS', 'Auto Speak ISL disabled; skipping speech');
+      return;
+    }
+    SignTalkLogger.info('TTS', 'Auto Speak ISL enabled');
+
+    final now = DateTime.now();
+    final prev = _lastSpokenIslBySender[senderKey];
+    if (prev != null &&
+        prev.text.toLowerCase() == clean.toLowerCase() &&
+        now.difference(prev.at) < const Duration(seconds: 5)) {
+      SignTalkLogger.debug('TTS', 'Skipped repeated ISL caption "$clean"');
+      return;
+    }
+
+    final tts = SignTalkScope.of(context).textToSpeech;
+    if (tts.isSpeaking) {
+      SignTalkLogger.debug('TTS', 'Skipping overlapping ISL speech for "$clean"');
+      return;
+    }
+    _lastSpokenIslBySender[senderKey] = (text: clean, at: now);
+    await tts.setLanguage(prefs.speechLocale);
+    final outcome = await tts.speak(clean, enabled: true);
+    if (outcome == SpeakOutcome.failed) {
+      SignTalkLogger.error('TTS', 'Speech playback failed for "$clean"');
+    } else if (outcome == SpeakOutcome.unavailable) {
+      SignTalkLogger.warn('TTS', 'Speech synthesis unavailable on this device');
+    }
+  }
+
+  /// Partner STT / typed caption speech (controlled by `prefs.spokenOutputEnabled`).
   Future<void> _applyPartnerCaption(String label) async {
     if (!mounted || _closing) return;
     final now = DateTime.now();
@@ -768,9 +825,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     // Do not call tts.stop() before caption speech — breaks Android speechSynthesis.
 
     final outcome = await tts.speak(label, enabled: true);
-    if (outcome == SpeakOutcome.failed && kDebugMode) {
-      debugPrint(
-        '[SignTalk] Caption TTS failed for "$label" (caption still shown on screen).',
+    if (outcome == SpeakOutcome.failed) {
+      SignTalkLogger.error(
+        'TTS',
+        'Caption TTS failed for "$label" (caption still shown on screen)',
       );
     }
   }

@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../cloud/cloud_database.dart';
+import '../diagnostics/sign_talk_logger.dart';
 import '../gesture/gesture_detection.dart';
 import '../speech/call_audio.dart'
     if (dart.library.js_interop) '../speech/call_audio_web.dart';
@@ -40,9 +41,9 @@ class WebRtcCallService extends ChangeNotifier {
   String? _roomId;
   String? _participantId;
   bool _isHost = false;
-  int _lastReceivedIslSeq = -1;
-  String? _lastReceivedIslKey;
-  DateTime? _lastReceivedIslAt;
+  final Map<String, int> _lastReceivedIslSeqBySender = {};
+  final Map<String, String> _lastReceivedIslKeyBySender = {};
+  final Map<String, DateTime> _lastReceivedIslAtBySender = {};
 
   String? get roomId => _roomId;
   String? get participantId => _participantId;
@@ -585,11 +586,20 @@ class WebRtcCallService extends ChangeNotifier {
   }
 
   void _logSignaling(String message) {
-    debugPrint('[SignTalk WebRTC signaling] $message');
+    SignTalkLogger.info('Signaling', message);
   }
 
   void _logMedia(String message) {
-    debugPrint('[SignTalk WebRTC media] $message');
+    SignTalkLogger.info('WebRTC', message);
+  }
+
+  void _enforceLocalMute() {
+    if (!_renderersReady) return;
+    localRenderer.muted = true;
+    unawaited(enforceLocalAudioMuted(
+      videoElementId: webrtcLocalVideoElementId(localRenderer),
+      audioElementId: 'audio_RTCVideoRenderer-${localRenderer.textureId}',
+    ));
   }
 
   Future<void> _preparePeerConnection() async {
@@ -653,8 +663,17 @@ class WebRtcCallService extends ChangeNotifier {
       } catch (e) {
         final text = e.toString().toLowerCase();
         if (text.contains('overconstrained') || text.contains('notsupported')) {
+          SignTalkLogger.warn(
+            'Audio',
+            'Exact audio constraints unsupported; retrying with ideal AEC/NS/AGC',
+            error: e,
+          );
           stream = await navigator.mediaDevices.getUserMedia({
-            'audio': true,
+            'audio': {
+              'echoCancellation': {'ideal': true},
+              'noiseSuppression': {'ideal': true},
+              'autoGainControl': {'ideal': true},
+            },
             'video': videoConstraints,
           });
         } else {
@@ -1235,9 +1254,9 @@ class WebRtcCallService extends ChangeNotifier {
           _peerDropGraceTimer = null;
           _signalingJoined = true;
           peersInRoom += 1;
-          _lastReceivedIslSeq = -1;
-          _lastReceivedIslKey = null;
-          _lastReceivedIslAt = null;
+          _lastReceivedIslSeqBySender.clear();
+          _lastReceivedIslKeyBySender.clear();
+          _lastReceivedIslAtBySender.clear();
           statusMessage = 'Peer joined';
           notifyListeners();
           if (_isHost && !_makingOffer && _peerConnection != null) {
@@ -1245,9 +1264,9 @@ class WebRtcCallService extends ChangeNotifier {
           }
         case 'peer_left':
           _isHost = msg['role'] == 'host' || msg['role'] == null;
-          _lastReceivedIslSeq = -1;
-          _lastReceivedIslKey = null;
-          _lastReceivedIslAt = null;
+          _lastReceivedIslSeqBySender.clear();
+          _lastReceivedIslKeyBySender.clear();
+          _lastReceivedIslAtBySender.clear();
           peersInRoom =
               (msg['peers'] as num?)?.toInt() ?? max(0, peersInRoom - 1);
           await _prepareForPeerRejoin();
@@ -1413,19 +1432,31 @@ class WebRtcCallService extends ChangeNotifier {
 
     final isFinal = msg['isFinal'] != false;
     final seq = (msg['seq'] as num?)?.toInt();
+    final senderKey = from ?? '__unknown__';
     final now = DateTime.now();
     if (isFinal) {
-      if (seq != null && seq <= _lastReceivedIslSeq) return;
-      final dedupKey = '${text.toLowerCase()}|${msg['timestamp'] ?? ''}';
-      if (dedupKey == _lastReceivedIslKey &&
-          _lastReceivedIslAt != null &&
-          now.difference(_lastReceivedIslAt!) < const Duration(milliseconds: 1500)) {
+      final lastSeq = _lastReceivedIslSeqBySender[senderKey] ?? -1;
+      if (seq != null && seq <= lastSeq) {
+        SignTalkLogger.debug('ISL', 'Dropped duplicate/stale seq=$seq from=$senderKey (last=$lastSeq)');
         return;
       }
-      if (seq != null) _lastReceivedIslSeq = seq;
-      _lastReceivedIslKey = dedupKey;
-      _lastReceivedIslAt = now;
+      final dedupKey = '${text.toLowerCase()}|${msg['timestamp'] ?? ''}';
+      final lastKey = _lastReceivedIslKeyBySender[senderKey];
+      final lastAt = _lastReceivedIslAtBySender[senderKey];
+      if (dedupKey == lastKey &&
+          lastAt != null &&
+          now.difference(lastAt) < const Duration(milliseconds: 1500)) {
+        SignTalkLogger.debug('ISL', 'Dropped duplicate caption "$text" from=$senderKey');
+        return;
+      }
+      if (seq != null) _lastReceivedIslSeqBySender[senderKey] = seq;
+      _lastReceivedIslKeyBySender[senderKey] = dedupKey;
+      _lastReceivedIslAtBySender[senderKey] = now;
     }
+    SignTalkLogger.debug(
+      'ISL',
+      'Received isl_caption room=${msgRoom ?? _roomId} from=$senderKey final=$isFinal text="$text"',
+    );
 
     final confidence = ((msg['confidence'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
     _islCaptionController.add(
@@ -1559,6 +1590,7 @@ class WebRtcCallService extends ChangeNotifier {
       }
       if (_renderersReady) {
         localRenderer.srcObject = _localStream;
+        _enforceLocalMute();
       }
       if (_signalingJoined && _participantId != null) {
         _send({
@@ -1576,7 +1608,7 @@ class WebRtcCallService extends ChangeNotifier {
       final camStream = await navigator.mediaDevices.getUserMedia({
         'audio': false,
         'video': {
-          'facingMode': 'user',
+          'facingMode': cameraFacingFront ? 'user' : 'environment',
           'width': {'ideal': 640},
           'height': {'ideal': 480},
         },
@@ -1589,15 +1621,12 @@ class WebRtcCallService extends ChangeNotifier {
       final newTrack = videoTracks.first;
       newTrack.enabled = true;
       await _localStream!.addTrack(newTrack);
-      if (_videoSender != null) {
-        await _videoSender!.replaceTrack(newTrack);
-      } else if (_peerConnection != null) {
-        _videoSender = await _peerConnection!.addTrack(newTrack, _localStream!);
-      }
+      await _replacePeerVideoTrack(newTrack);
       hasLocalVideo = true;
       cameraEnabled = true;
       if (_renderersReady) {
         localRenderer.srcObject = _localStream;
+        _enforceLocalMute();
       }
       if (_signalingJoined && _participantId != null) {
         _send({
@@ -1607,57 +1636,192 @@ class WebRtcCallService extends ChangeNotifier {
           'micOn': micEnabled,
         });
       }
+      SignTalkLogger.info('Camera', 'Camera re-enabled (facingFront=$cameraFacingFront)');
       notifyListeners();
     } catch (e) {
       cameraEnabled = false;
       hasLocalVideo = false;
+      SignTalkLogger.error('Camera', 'Failed to re-enable camera', error: e);
       _setMediaAccessError(e);
       notifyListeners();
     }
+  }
+
+  Future<void> _replacePeerVideoTrack(MediaStreamTrack? track) async {
+    final pc = _peerConnection;
+    if (pc == null) return;
+    if (_videoSender == null) {
+      try {
+        final senders = await pc.getSenders();
+        for (final s in senders) {
+          if (s.track?.kind == 'video' || s.track == null) {
+            _videoSender = s;
+            if (s.track?.kind == 'video') break;
+          }
+        }
+      } catch (e) {
+        SignTalkLogger.warn('WebRTC', 'Could not inspect senders for video track replace', error: e);
+      }
+    }
+    if (_videoSender != null) {
+      await _videoSender!.replaceTrack(track);
+      SignTalkLogger.info('WebRTC', 'Replaced video sender track via replaceTrack()');
+    } else if (track != null && _localStream != null) {
+      _videoSender = await pc.addTrack(track, _localStream!);
+      SignTalkLogger.info('WebRTC', 'Added new video sender track');
+    }
+  }
+
+  Future<MediaStream?> _acquireWebCameraForSwitch({
+    required String targetFacing,
+    required String? previousDeviceId,
+    required List<String> allDeviceIds,
+  }) async {
+    final attempts = <Map<String, dynamic>>[
+      {
+        'audio': false,
+        'video': {
+          'facingMode': {'exact': targetFacing},
+          'width': {'ideal': 640},
+          'height': {'ideal': 480},
+        },
+      },
+      {
+        'audio': false,
+        'video': {
+          'facingMode': {'ideal': targetFacing},
+          'width': {'ideal': 640},
+          'height': {'ideal': 480},
+        },
+      },
+    ];
+    for (final id in allDeviceIds) {
+      if (id != previousDeviceId) {
+        attempts.add({
+          'audio': false,
+          'video': {
+            'deviceId': {'exact': id},
+            'width': {'ideal': 640},
+            'height': {'ideal': 480},
+          },
+        });
+      }
+    }
+    Object? lastErr;
+    for (final constraints in attempts) {
+      try {
+        final s = await navigator.mediaDevices.getUserMedia(constraints);
+        if (s.getVideoTracks().isNotEmpty) return s;
+      } catch (e) {
+        lastErr = e;
+        SignTalkLogger.debug('Camera', 'Camera switch attempt failed: $e');
+      }
+    }
+    if (lastErr != null) throw lastErr;
+    return null;
   }
 
   /// Switches between front and back cameras cleanly when camera is active.
   Future<void> switchCamera() async {
     if (_localStream == null || !cameraEnabled || !hasLocalVideo) return;
     final nextFront = !cameraFacingFront;
+    final targetFacing = nextFront ? 'user' : 'environment';
+    final previousFacing = cameraFacingFront ? 'user' : 'environment';
     try {
       if (!kIsWeb && _localStream!.getVideoTracks().isNotEmpty) {
         await Helper.switchCamera(_localStream!.getVideoTracks().first);
         cameraFacingFront = nextFront;
+        SignTalkLogger.info('Camera', 'Switched native camera (facingFront=$cameraFacingFront)');
         notifyListeners();
         return;
       }
+
+      final devices = await listVideoInputDeviceIds();
+      if (devices.length == 1) {
+        statusMessage = 'Only one camera detected on this device.';
+        SignTalkLogger.info('Camera', 'Flip skipped: only 1 videoinput device available');
+        notifyListeners();
+        return;
+      }
+      final prevDeviceId = await getCurrentVideoTrackDeviceId(_localStream);
+
+      // Stop old track first to release Android camera sensor lock.
       final oldTracks = List<MediaStreamTrack>.from(_localStream!.getVideoTracks());
       for (final track in oldTracks) {
         try {
           await _localStream!.removeTrack(track);
-        } catch (_) {}
+        } catch (e) {
+          SignTalkLogger.warn('Camera', 'Could not remove old video track', error: e);
+        }
         try {
           track.enabled = false;
           await track.stop();
-        } catch (_) {}
+        } catch (e) {
+          SignTalkLogger.warn('Camera', 'Could not stop old video track', error: e);
+        }
       }
-      final camStream = await navigator.mediaDevices.getUserMedia({
-        'audio': false,
-        'video': {
-          'facingMode': nextFront ? 'user' : 'environment',
-          'width': {'ideal': 640},
-          'height': {'ideal': 480},
-        },
-      });
+
+      MediaStream? camStream;
+      try {
+        camStream = await _acquireWebCameraForSwitch(
+          targetFacing: targetFacing,
+          previousDeviceId: prevDeviceId,
+          allDeviceIds: devices,
+        );
+      } catch (switchErr) {
+        SignTalkLogger.error(
+          'WebRTC',
+          'Failed to switch camera to $targetFacing; restoring $previousFacing',
+          error: switchErr,
+        );
+        // Attempt graceful recovery back to the previous camera.
+        camStream = await navigator.mediaDevices.getUserMedia({
+          'audio': false,
+          'video': prevDeviceId != null
+              ? {'deviceId': {'exact': prevDeviceId}}
+              : {'facingMode': previousFacing},
+        });
+        statusMessage = 'Could not switch camera; kept previous camera.';
+        _extraLocalStreams.add(camStream);
+        final restored = camStream.getVideoTracks().firstOrNull;
+        if (restored != null) {
+          restored.enabled = true;
+          await _localStream!.addTrack(restored);
+          await _replacePeerVideoTrack(restored);
+        }
+        if (_renderersReady) {
+          localRenderer.srcObject = _localStream;
+          _enforceLocalMute();
+        }
+        notifyListeners();
+        return;
+      }
+
+      if (camStream == null) {
+        throw StateError('Selected camera unavailable');
+      }
       _extraLocalStreams.add(camStream);
       final newTrack = camStream.getVideoTracks().firstOrNull;
       if (newTrack == null) throw StateError('Selected camera unavailable');
       newTrack.enabled = true;
       await _localStream!.addTrack(newTrack);
-      if (_videoSender != null) {
-        await _videoSender!.replaceTrack(newTrack);
-      }
+      await _replacePeerVideoTrack(newTrack);
       cameraFacingFront = nextFront;
-      if (_renderersReady) localRenderer.srcObject = _localStream;
+      if (_renderersReady) {
+        localRenderer.srcObject = _localStream;
+        _enforceLocalMute();
+      }
+      SignTalkLogger.info('Camera', 'Switched web camera to $targetFacing');
       notifyListeners();
     } catch (e) {
-      _logMedia('switchCamera failed: $e');
+      if (_localStream != null && _localStream!.getVideoTracks().isEmpty) {
+        hasLocalVideo = false;
+        cameraEnabled = false;
+        if (_renderersReady) {
+          localRenderer.srcObject = null;
+        }
+      }
+      SignTalkLogger.error('WebRTC', 'Failed to replace camera track', error: e);
       statusMessage = 'Could not switch camera on this device.';
       notifyListeners();
     }
@@ -1719,9 +1883,9 @@ class WebRtcCallService extends ChangeNotifier {
     }
     _signalingGeneration++;
     _signalingJoined = false;
-    _lastReceivedIslSeq = -1;
-    _lastReceivedIslKey = null;
-    _lastReceivedIslAt = null;
+    _lastReceivedIslSeqBySender.clear();
+    _lastReceivedIslKeyBySender.clear();
+    _lastReceivedIslAtBySender.clear();
     _reconnectAttempts = 0;
     _iceRestartAttempts = 0;
     _reconnectTimer?.cancel();

@@ -145,9 +145,17 @@ class SettingsScreen extends StatelessWidget {
                 _SwitchRow(
                   icon: Icons.volume_up_outlined,
                   label: 'Spoken Output',
-                  subtitle: 'Read out messages using text to speech',
+                  subtitle: 'Read out STT & chat messages using text to speech',
                   value: prefs.spokenOutputEnabled,
                   onChanged: (v) => prefs.setSpokenOutputEnabled(v),
+                ),
+                _SwitchRow(
+                  icon: Icons.record_voice_over,
+                  label: 'Auto Speak ISL Captions',
+                  subtitle:
+                      'Automatically speak finalized incoming sign captions',
+                  value: prefs.autoSpeakIslEnabled,
+                  onChanged: (v) => prefs.setAutoSpeakIslEnabled(v),
                 ),
               ],
             ),

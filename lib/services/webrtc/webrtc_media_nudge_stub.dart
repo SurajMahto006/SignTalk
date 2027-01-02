@@ -18,3 +18,7 @@ Future<void> enforceLocalAudioMuted({
 Future<void> cleanupCallAudioDom({String? keepAudioElementId}) async {}
 
 Future<String> inspectAudioTrackSettings(MediaStream? stream) async => '';
+
+Future<List<String>> listVideoInputDeviceIds() async => const [];
+
+Future<String?> getCurrentVideoTrackDeviceId(MediaStream? stream) async => null;

@@ -163,10 +163,8 @@ class WebRtcCallConfig {
       return 'ws://$host:$effectivePort';
     }
     final isHttps = scheme == 'https';
-    if (isHttps && hostUsesAppOnlyQuickTunnel(host)) {
-      return '';
-    }
-    // Deployed site serves the app and signaling on the same HTTPS host.
+    // Single-server architecture serves Flutter Web and WebSocket signaling on the
+    // same port, so HTTPS quick tunnels (e.g. trycloudflare.com) use same-origin wss://.
     if (isHttps) {
       return 'wss://$host';
     }

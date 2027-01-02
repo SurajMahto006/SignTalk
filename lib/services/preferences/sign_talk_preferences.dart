@@ -9,6 +9,7 @@ class SignTalkPreferences extends ChangeNotifier {
   static const _keyCaptions = 'st_captions';
   static const _keyHaptic = 'st_haptic';
   static const _keySpokenOutput = 'st_spoken_output';
+  static const _keyAutoSpeakIsl = 'st_auto_speak_isl';
   static const _keyTextSize = 'st_text_size';
   static const _keySpeechLocale = 'st_speech_locale';
   static const _keySpeechLanguageLabel = 'st_speech_language_label';
@@ -24,6 +25,8 @@ class SignTalkPreferences extends ChangeNotifier {
   bool captionsEnabled = true;
   bool hapticEnabled = true;
   bool spokenOutputEnabled = true;
+  /// Independently controls automatic TTS for incoming final ISL captions.
+  bool autoSpeakIslEnabled = true;
   String textSize = 'Medium';
   String speechLocale = 'en_US';
   String speechLanguageLabel = 'English (US)';
@@ -45,6 +48,7 @@ class SignTalkPreferences extends ChangeNotifier {
       captionsEnabled = _prefs!.getBool(_keyCaptions) ?? true;
       hapticEnabled = _prefs!.getBool(_keyHaptic) ?? true;
       spokenOutputEnabled = _prefs!.getBool(_keySpokenOutput) ?? true;
+      autoSpeakIslEnabled = _prefs!.getBool(_keyAutoSpeakIsl) ?? true;
       textSize = _prefs!.getString(_keyTextSize) ?? 'Medium';
       speechLocale = _prefs!.getString(_keySpeechLocale) ?? 'en_US';
       speechLanguageLabel = _prefs!.getString(_keySpeechLanguageLabel) ?? 'English (US)';
@@ -80,6 +84,11 @@ class SignTalkPreferences extends ChangeNotifier {
   Future<void> setSpokenOutputEnabled(bool value) async {
     spokenOutputEnabled = value;
     await _persist((p) => p.setBool(_keySpokenOutput, value));
+  }
+
+  Future<void> setAutoSpeakIslEnabled(bool value) async {
+    autoSpeakIslEnabled = value;
+    await _persist((p) => p.setBool(_keyAutoSpeakIsl, value));
   }
 
   Future<void> setTextSize(String value) async {
