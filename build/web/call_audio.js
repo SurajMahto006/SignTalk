@@ -12,10 +12,12 @@ globalThis.createCaptionTap = (stream, onFrame) => {
       });
       node.port.onmessage = ({data}) => onFrame(data);
       context.createMediaStreamSource(stream).connect(node);
+      console.info('[SignTalk][Audio][INFO] Caption audio tap started (16kHz PCM)');
     },
     stop() {
       node?.port.close();
       void context.close();
+      console.info('[SignTalk][Audio][INFO] Caption audio tap stopped');
     }
   };
 };

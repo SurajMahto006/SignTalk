@@ -4,6 +4,7 @@ import 'dart:js_interop_unsafe';
 import 'package:dart_webrtc/dart_webrtc.dart';
 import 'package:web/web.dart' as web;
 
+import '../diagnostics/sign_talk_logger.dart';
 import 'webrtc_media_nudge.dart';
 
 Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
@@ -19,12 +20,16 @@ Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
   if (audioEl != null) {
     audioEl.autoplay = true;
     audioEl.muted = false;
+    audioEl.volume = 1;
     if (stream is MediaStreamWeb) {
       final jsAudioTracks = stream.jsStream.getAudioTracks().toDart;
       if (jsAudioTracks.isNotEmpty) {
         final current = audioEl.srcObject as web.MediaStream?;
-        final currentIds = current?.getAudioTracks().toDart.map((t) => t.id).toSet() ?? {};
-        if (current == null || currentIds.length != 1 || currentIds.first != jsAudioTracks.first.id) {
+        final currentIds =
+            current?.getAudioTracks().toDart.map((t) => t.id).toSet() ?? {};
+        if (current == null ||
+            currentIds.length != 1 ||
+            currentIds.first != jsAudioTracks.first.id) {
           final nextAudio = web.MediaStream();
           nextAudio.addTrack(jsAudioTracks.first);
           audioEl.srcObject = nextAudio;
@@ -33,7 +38,13 @@ Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
     }
     try {
       await audioEl.play().toDart;
-    } catch (_) {}
+    } catch (e) {
+      SignTalkLogger.warn(
+        'Audio',
+        'Remote audio element playback blocked or failed ($audioElementId)',
+        error: e,
+      );
+    }
   }
 
   final audioCount = web.document
@@ -49,9 +60,11 @@ Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
     );
   }
 
+  // Keep remote <video> strictly muted so audio plays ONCE via <audio>.
   videoEl
     ..autoplay = true
     ..muted = true
+    ..volume = 0
     ..setAttribute('playsinline', 'true')
     ..setAttribute('autoplay', 'true');
 
@@ -72,7 +85,13 @@ Future<WebRtcVideoDomStatus> nudgeRemoteMediaPlayback({
 
   try {
     await videoEl.play().toDart;
-  } catch (_) {}
+  } catch (e) {
+    SignTalkLogger.warn(
+      'WebRTC',
+      'Remote video element playback blocked or failed ($videoElementId)',
+      error: e,
+    );
+  }
 
   return WebRtcVideoDomStatus(
     elementFound: true,
@@ -139,7 +158,39 @@ Future<String> inspectAudioTrackSettings(MediaStream? stream) async {
     final ch = settings.getProperty('channelCount'.toJS);
     final sr = settings.getProperty('sampleRate'.toJS);
     return 'AEC=${aec?.dartify()}, NS=${ns?.dartify()}, AGC=${agc?.dartify()}, ch=${ch?.dartify()}, sr=${sr?.dartify()}';
-  } catch (_) {
+  } catch (e) {
+    SignTalkLogger.warn('Audio', 'Could not inspect audio track settings', error: e);
     return 'active';
+  }
+}
+
+Future<List<String>> listVideoInputDeviceIds() async {
+  try {
+    final devices = await web.window.navigator.mediaDevices
+        .enumerateDevices()
+        .toDart;
+    final ids = <String>[];
+    for (final d in devices.toDart) {
+      if (d.kind == 'videoinput' && d.deviceId.isNotEmpty) {
+        ids.add(d.deviceId);
+      }
+    }
+    return ids;
+  } catch (e) {
+    SignTalkLogger.warn('Camera', 'Could not enumerate video input devices', error: e);
+    return const [];
+  }
+}
+
+Future<String?> getCurrentVideoTrackDeviceId(MediaStream? stream) async {
+  if (stream is! MediaStreamWeb) return null;
+  final tracks = stream.jsStream.getVideoTracks().toDart;
+  if (tracks.isEmpty) return null;
+  try {
+    final settings = tracks.first.callMethod('getSettings'.toJS) as JSObject?;
+    final id = settings?.getProperty('deviceId'.toJS)?.dartify();
+    return id is String && id.isNotEmpty ? id : null;
+  } catch (_) {
+    return null;
   }
 }

@@ -158,13 +158,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (v) => prefs.setHapticEnabled(v),
             ),
           ],
-          if (_matches('audio video preferences spoken output tts speech language camera microphone permissions')) ...[
+          if (_matches('audio video preferences spoken output auto speak isl captions tts speech language camera microphone permissions')) ...[
             _SwitchRow(
               icon: Icons.volume_up_outlined,
               label: 'Spoken Output',
-              subtitle: 'Read out messages using text to speech',
+              subtitle: 'Read out STT & chat messages using text to speech',
               value: prefs.spokenOutputEnabled,
               onChanged: (v) => prefs.setSpokenOutputEnabled(v),
+            ),
+            _SwitchRow(
+              icon: Icons.record_voice_over,
+              label: 'Auto Speak ISL Captions',
+              subtitle: 'Automatically speak finalized incoming sign captions',
+              value: prefs.autoSpeakIslEnabled,
+              onChanged: (v) => prefs.setAutoSpeakIslEnabled(v),
             ),
             _ChevronRow(
               icon: Icons.record_voice_over_outlined,

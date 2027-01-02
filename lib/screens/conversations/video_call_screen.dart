@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../../app/sign_talk_scope.dart';
 import '../../services/auth/auth_service.dart';
 import '../../services/cloud/cloud_database.dart';
+import '../../services/diagnostics/sign_talk_logger.dart';
 import '../../services/speech/text_to_speech_service.dart';
 import '../../services/webrtc/call_presence.dart';
 import '../../services/webrtc/webrtc_call_config.dart';
@@ -52,9 +52,20 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   Timer? _remoteGesturePollTimer;
   StreamSubscription<GestureCaptionMessage>? _remoteGestureSub;
   StreamSubscription<IslCaptionMessage>? _remoteIslSub;
+  bool _islEnabled = false;
+  bool _remoteIslEnabled = false;
+  bool _captionsVisible = true;
+  bool _showCaptionHistory = false;
+  String _islEngine = 'signsense';
+  String _islStageLabel = 'Ready';
+  double? _localGestureConfidence;
+  String? _localPartialCaption;
+  String? _remotePartialCaption;
+  final List<UnifiedCaptionEntry> _captionHistory = [];
+  int _captionEntryCounter = 0;
   bool _gesturePipelineActive = false;
   bool _remotePipelineActive = false;
-  String _gestureStatus = 'Signs idle';
+  String _gestureStatus = 'ISL disabled';
   String? _localGestureCaption;
   String? _remoteGestureCaption;
   final List<String> _partnerWords = [];
@@ -63,6 +74,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   DateTime? _lastSignaledRemoteAt;
   String? _lastSpokenRemoteLabel;
   DateTime? _lastSpokenRemoteAt;
+  final Map<String, ({String text, DateTime at})> _lastSpokenIslBySender = {};
   bool _callWasLogged = false;
   bool _closing = false;
   bool _connectStarted = false;
@@ -103,20 +115,56 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     });
     _remoteIslSub = _call.islCaptions.listen((islMsg) {
       _lastSignaledRemoteAt = DateTime.now();
-      final text = islMsg.sentence.isNotEmpty ? islMsg.sentence : islMsg.word;
-      if (text.isNotEmpty) {
-        unawaited(_onRemoteGestureCaption(GestureCaptionMessage(
+      final text = islMsg.displayText;
+      if (text.isEmpty) return;
+      if (!islMsg.isFinal) {
+        if (mounted && !_closing) {
+          setState(() => _remotePartialCaption = text);
+        }
+        return;
+      }
+      if (mounted && !_closing) {
+        setState(() => _remotePartialCaption = null);
+      }
+      _recordCaption(
+        speakerLabel: widget.contactName,
+        participantId: islMsg.fromParticipantId,
+        isLocal: false,
+        origin: CaptionOrigin.isl,
+        text: text,
+        rawLabel: islMsg.rawLabel,
+        confidence: islMsg.confidence,
+        timestampMs: islMsg.timestamp,
+        isFinal: true,
+        seq: islMsg.seq,
+        engineSource: islMsg.source,
+      );
+      unawaited(_onRemoteGestureCaption(
+        GestureCaptionMessage(
           fromParticipantId: islMsg.fromParticipantId,
           gesture: islMsg.word,
           label: text,
           score: islMsg.confidence,
-        )));
-      }
+        ),
+        fromIslStream: true,
+      ));
     });
     _typedSub = _call.speechCaptions.listen((message) {
       if (!mounted || _closing) return;
+      if (message.text.trim().isNotEmpty && message.isFinal) {
+        _recordCaption(
+          speakerLabel: message.local ? 'You' : widget.contactName,
+          participantId: message.fromParticipantId,
+          isLocal: message.local,
+          origin: CaptionOrigin.speech,
+          text: message.text.trim(),
+          isFinal: message.isFinal,
+        );
+      }
       setState(() => _partnerTyped = message.text);
-      unawaited(_applyPartnerCaption(message.text));
+      if (!message.local) {
+        unawaited(_applyPartnerCaption(message.text));
+      }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _closing) return;
@@ -273,6 +321,106 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
   }
 
+  void _recordCaption({
+    required String speakerLabel,
+    required bool isLocal,
+    required CaptionOrigin origin,
+    required String text,
+    String? participantId,
+    String? rawLabel,
+    double? confidence,
+    int? timestampMs,
+    bool isFinal = true,
+    int? seq,
+    String? engineSource,
+  }) {
+    final clean = text.trim();
+    if (clean.isEmpty || !mounted || _closing) return;
+    final entry = UnifiedCaptionEntry(
+      id: 'cap-${++_captionEntryCounter}',
+      speakerLabel: speakerLabel,
+      participantId: participantId,
+      isLocal: isLocal,
+      origin: origin,
+      text: clean,
+      rawLabel: rawLabel,
+      confidence: confidence,
+      timestampMs: timestampMs ?? DateTime.now().millisecondsSinceEpoch,
+      isFinal: isFinal,
+      seq: seq,
+      engineSource: engineSource,
+    );
+    setState(() {
+      _captionHistory.add(entry);
+      if (_captionHistory.length > 60) {
+        _captionHistory.removeRange(0, _captionHistory.length - 60);
+      }
+    });
+  }
+
+  void _clearAllCaptions() {
+    setState(() {
+      _captionHistory.clear();
+      _partnerWords.clear();
+      _localGestureCaption = null;
+      _localPartialCaption = null;
+      _localGestureConfidence = null;
+      _remoteGestureCaption = null;
+      _remotePartialCaption = null;
+      _partnerTyped = null;
+    });
+  }
+
+  Future<void> _toggleIslEnabled() async {
+    if (_closing) return;
+    if (_islEnabled) {
+      _islEnabled = false;
+      _stopLocalGesturePipeline();
+      if (mounted) {
+        setState(() {
+          _islStageLabel = 'Ready';
+          _gestureStatus = 'ISL disabled';
+          _localPartialCaption = null;
+        });
+      }
+      return;
+    }
+    SignTalkScope.of(context).textToSpeech.primeWebSpeechFromUserGesture();
+    setState(() {
+      _islEnabled = true;
+      _islStageLabel = 'Initializing model';
+      _gestureStatus = 'Initializing model…';
+    });
+    _syncGesturePipelineWithCall();
+  }
+
+  void _toggleRemoteIslEnabled() {
+    if (_closing) return;
+    setState(() => _remoteIslEnabled = !_remoteIslEnabled);
+    if (_remoteIslEnabled) {
+      _syncGesturePipelineWithCall();
+    } else {
+      _stopRemoteGesturePipeline();
+    }
+  }
+
+  Future<void> _switchIslEngine(String engineName) async {
+    if (_closing || engineName == _islEngine) return;
+    final wasEnabled = _islEnabled;
+    _stopGesturePipeline();
+    _signs.setEngine(engineName);
+    setState(() {
+      _islEngine = engineName;
+      _islStageLabel = wasEnabled ? 'Initializing model' : 'Ready';
+      _gestureStatus = engineName == 'signsense'
+          ? 'Switched to SignSence (45 signs)'
+          : 'Switched to Legacy BiLSTM (262 words)';
+    });
+    if (wasEnabled) {
+      _syncGesturePipelineWithCall();
+    }
+  }
+
   void _syncGesturePipelineWithCall() {
     if (_closing) return;
     if (_connectStarted &&
@@ -298,7 +446,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       _callDurationTimer = null;
     }
 
-    final localShould = _call.isActive && _call.hasLocalVideo;
+    final localShould = _islEnabled && _call.isActive && _call.hasLocalVideo;
     if (localShould && !_gesturePipelineActive) {
       unawaited(_startGesturePipeline());
     } else if (!localShould && _gesturePipelineActive) {
@@ -306,6 +454,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     }
 
     final remoteShould =
+        _remoteIslEnabled &&
         _call.connectionState == CallConnectionState.connected &&
         _call.hasRemoteVideo;
     if (remoteShould && !_remotePipelineActive) {
@@ -316,25 +465,43 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   Future<void> _startGesturePipeline() async {
-    if (_closing) return;
+    if (_closing || !_islEnabled) return;
     if (_gesturePipelineActive) return;
     if (!_signs.isSupported) {
       if (!mounted || _closing) return;
-      setState(() => _gestureStatus = 'Signs: Chrome/web only');
+      setState(() {
+        _islStageLabel = 'Error';
+        _gestureStatus = 'ISL recognition requires Chrome/web';
+      });
       return;
     }
     if (!mounted || _closing) return;
-    setState(() => _gestureStatus = 'Loading the 262-word sign model…');
+    setState(() {
+      _islStageLabel = 'Initializing model';
+      _gestureStatus = _islEngine == 'signsense'
+          ? 'Initializing SignSence Hybrid model…'
+          : 'Loading legacy 262-word BiLSTM…';
+    });
     final ready = await _signs.init();
-    if (!mounted || _closing) return;
+    if (!mounted || _closing || !_islEnabled) return;
     if (!ready) {
-      setState(() => _gestureStatus = 'Sign model failed to load');
+      final st = _signs.getStatus();
+      setState(() {
+        _islStageLabel = 'Error';
+        _gestureStatus = st.error?.isNotEmpty == true
+            ? 'Error: ${st.error}'
+            : 'Sign model failed to load';
+      });
       return;
     }
+    setState(() {
+      _islStageLabel = 'Loading MediaPipe';
+      _gestureStatus = 'Connecting to your call camera…';
+    });
     var started = false;
     var lastVideoId = '';
     for (var attempt = 0; attempt < 24; attempt++) {
-      if (!mounted || _closing || !_call.isActive) return;
+      if (!mounted || _closing || !_islEnabled || !_call.isActive) return;
       lastVideoId = webrtcLocalVideoElementId(_call.localRenderer);
       started = _signs.start(lastVideoId);
       if (started) break;
@@ -347,13 +514,14 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
     if (!started) {
-      setState(
-        () => _gestureStatus =
-            'Could not read the camera ($lastVideoId). Retrying…',
-      );
+      setState(() {
+        _islStageLabel = 'Error';
+        _gestureStatus = 'Could not read the camera ($lastVideoId). Retrying…';
+      });
       Future<void>.delayed(const Duration(seconds: 2), () {
         if (mounted &&
             !_closing &&
+            _islEnabled &&
             _call.isActive &&
             _call.hasLocalVideo &&
             !_gesturePipelineActive) {
@@ -365,13 +533,15 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _gesturePipelineActive = true;
     _gesturePollTimer?.cancel();
     _gesturePollTimer = Timer.periodic(
-      const Duration(milliseconds: 200),
+      const Duration(milliseconds: 120),
       (_) => _pollLocalGesture(),
     );
-    setState(
-      () => _gestureStatus =
-          'Reading your signs (262 words) for ${widget.contactName}.',
-    );
+    setState(() {
+      _islStageLabel = 'Recognizing signs';
+      _gestureStatus = _islEngine == 'signsense'
+          ? 'Recognizing signs (SignSence Hybrid · 45 signs) for ${widget.contactName}'
+          : 'Recognizing signs (Legacy BiLSTM · 262 words) for ${widget.contactName}';
+    });
   }
 
   void _stopLocalGesturePipeline() {
@@ -380,7 +550,11 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _signs.stop();
     _gesturePipelineActive = false;
     if (mounted && !_closing) {
-      setState(() => _gestureStatus = 'Signs stopped');
+      setState(() {
+        _islStageLabel = _islEnabled ? 'Ready' : 'Ready';
+        _gestureStatus = _islEnabled ? 'Waiting for local video…' : 'ISL disabled';
+        _localPartialCaption = null;
+      });
     }
   }
 
@@ -416,17 +590,29 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   void _pollRemoteGesture() {
-    if (_closing || !_remotePipelineActive) return;
+    if (_closing || !_remotePipelineActive || !_remoteIslEnabled) return;
     final hit = _signs.consumeRemote();
-    if (hit == null || !hit.isRecognized || hit.word == null) return;
+    final word = hit?.displayText;
+    if (hit == null || !hit.isRecognized || word == null) return;
     // If peer is already relaying live captions over signaling, skip local remote-video duplicate.
     final lastSignaled = _lastSignaledRemoteAt;
     if (lastSignaled != null &&
         DateTime.now().difference(lastSignaled) < const Duration(seconds: 3)) {
       return;
     }
-    final word = hit.word!.trim();
-    if (word.isEmpty) return;
+    _recordCaption(
+      speakerLabel: widget.contactName,
+      participantId: widget.peerUserId,
+      isLocal: false,
+      origin: CaptionOrigin.isl,
+      text: word,
+      rawLabel: hit.rawLabel,
+      confidence: hit.score,
+      timestampMs: hit.timestamp,
+      isFinal: true,
+      seq: hit.seq,
+      engineSource: hit.source,
+    );
     unawaited(_onRemoteGestureCaption(GestureCaptionMessage(
       fromParticipantId: widget.peerUserId,
       gesture: word,
@@ -441,58 +627,119 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   void _pollLocalGesture() {
-    if (_closing) return;
+    if (_closing || !_islEnabled) return;
     final hit = _signs.consume();
     if (hit == null) return;
     if (hit.status == 'error') {
       if (mounted && !_closing) {
-        setState(() => _gestureStatus = 'Recognizer: ${hit.message ?? "error"}');
+        setState(() {
+          _islStageLabel = 'Error';
+          _gestureStatus = 'Recognizer: ${hit.message ?? "error"}';
+        });
       }
       return;
     }
-    if (hit.isUncertain && hit.word != null) {
+    if (hit.status == 'tracking') {
+      if (mounted && !_closing && _islStageLabel != 'Recognizing signs') {
+        setState(() => _islStageLabel = 'Recognizing signs');
+      }
+      return;
+    }
+    final text = hit.displayText;
+    if (hit.isUncertain && text != null) {
       if (mounted && !_closing) {
-        setState(() => _gestureStatus = 'Detecting "${hit.word}"… hold steady');
+        setState(() {
+          _islStageLabel = 'Processing';
+          _localPartialCaption = '$text (${(hit.score * 100).round()}%)';
+          _gestureStatus = 'Processing “$text”… hold steady';
+        });
       }
       return;
     }
-    if (!hit.isRecognized || hit.word == null) return;
+    if (hit.isPartial && text != null) {
+      _call.sendIslCaption(
+        word: text,
+        sentence: text,
+        text: text,
+        rawLabel: hit.rawLabel,
+        confidence: hit.score,
+        timestamp: hit.timestamp,
+        isFinal: false,
+        source: hit.source,
+        handsDetected: hit.handsDetected,
+      );
+      if (mounted && !_closing) {
+        setState(() {
+          _islStageLabel = 'Processing';
+          _localPartialCaption = text;
+          _localGestureConfidence = hit.score;
+          _gestureStatus = 'Processing “$text” (${(hit.score * 100).round()}%)';
+        });
+      }
+      return;
+    }
+    if (!hit.isRecognized || text == null) return;
 
-    final caption = hit.word!.trim();
-    if (caption.isEmpty) return;
     final now = DateTime.now();
-    if (_lastSentWord == caption &&
+    if (_lastSentWord == text &&
         _lastSentAt != null &&
         now.difference(_lastSentAt!) < const Duration(milliseconds: 1200)) {
       return;
     }
 
-    final sent = _call.sendGestureCaption(
-      gesture: caption,
-      label: caption,
-      score: hit.score,
+    final sent = _call.sendIslCaption(
+      word: text,
+      sentence: text,
+      text: text,
+      rawLabel: hit.rawLabel,
+      confidence: hit.score,
+      timestamp: hit.timestamp ?? now.millisecondsSinceEpoch,
+      isFinal: true,
+      source: hit.source,
+      seq: hit.seq,
+      handsDetected: hit.handsDetected,
     );
     if (!sent) {
       if (mounted && !_closing) {
-        setState(
-          () => _gestureStatus =
-              'Error — call is not joined, so the word was not sent',
-        );
+        setState(() {
+          _islStageLabel = 'Ready';
+          _gestureStatus = 'Call not joined yet — caption queued locally';
+        });
       }
       return;
     }
 
-    _lastSentWord = caption;
+    _lastSentWord = text;
     _lastSentAt = now;
+    _recordCaption(
+      speakerLabel: 'You',
+      participantId: _call.participantId,
+      isLocal: true,
+      origin: CaptionOrigin.isl,
+      text: text,
+      rawLabel: hit.rawLabel,
+      confidence: hit.score,
+      timestampMs: hit.timestamp ?? now.millisecondsSinceEpoch,
+      isFinal: true,
+      seq: hit.seq,
+      engineSource: hit.source,
+    );
     if (mounted && !_closing) {
       setState(() {
-        _localGestureCaption = caption;
-        _gestureStatus = 'Sent “$caption” to ${widget.contactName}';
+        _islStageLabel = 'Recognizing signs';
+        _localGestureCaption = text;
+        _localPartialCaption = null;
+        _localGestureConfidence = hit.score;
+        _gestureStatus =
+            'Sent “$text” (${(hit.score * 100).round()}%) to ${widget.contactName}';
       });
     }
   }
 
-  Future<void> _onRemoteGestureCaption(GestureCaptionMessage msg) async {
+  Future<void> _onRemoteGestureCaption(
+    GestureCaptionMessage msg, {
+    bool fromIslStream = false,
+  }) async {
     final label = msg.label.trim();
     if (label.isEmpty || !mounted || _closing) return;
     if (_partnerWords.isEmpty ||
@@ -508,10 +755,59 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         _partnerWords,
       ),
     );
-    await _applyPartnerCaption(IncludeGlossPhrases.glossToReadable(label));
+    final readable = IncludeGlossPhrases.glossToReadable(label);
+    if (fromIslStream) {
+      await _applyPartnerIslSpeech(
+        readable,
+        senderKey: msg.fromParticipantId ?? 'partner',
+      );
+    } else {
+      await _applyPartnerCaption(readable);
+    }
   }
 
-  /// Partner word on the main video, then speak that word.
+  /// Receiver-side Auto Speak for finalized incoming ISL captions.
+  /// Controlled independently via `prefs.autoSpeakIslEnabled`.
+  Future<void> _applyPartnerIslSpeech(
+    String text, {
+    String senderKey = 'partner',
+  }) async {
+    if (!mounted || _closing) return;
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    SignTalkLogger.info('TTS', 'Incoming final ISL caption: "$clean" (from=$senderKey)');
+    final prefs = SignTalkScope.preferencesOf(context);
+    if (!prefs.autoSpeakIslEnabled) {
+      SignTalkLogger.debug('TTS', 'Auto Speak ISL disabled; skipping speech');
+      return;
+    }
+    SignTalkLogger.info('TTS', 'Auto Speak ISL enabled');
+
+    final now = DateTime.now();
+    final prev = _lastSpokenIslBySender[senderKey];
+    if (prev != null &&
+        prev.text.toLowerCase() == clean.toLowerCase() &&
+        now.difference(prev.at) < const Duration(seconds: 5)) {
+      SignTalkLogger.debug('TTS', 'Skipped repeated ISL caption "$clean"');
+      return;
+    }
+
+    final tts = SignTalkScope.of(context).textToSpeech;
+    if (tts.isSpeaking) {
+      SignTalkLogger.debug('TTS', 'Skipping overlapping ISL speech for "$clean"');
+      return;
+    }
+    _lastSpokenIslBySender[senderKey] = (text: clean, at: now);
+    await tts.setLanguage(prefs.speechLocale);
+    final outcome = await tts.speak(clean, enabled: true);
+    if (outcome == SpeakOutcome.failed) {
+      SignTalkLogger.error('TTS', 'Speech playback failed for "$clean"');
+    } else if (outcome == SpeakOutcome.unavailable) {
+      SignTalkLogger.warn('TTS', 'Speech synthesis unavailable on this device');
+    }
+  }
+
+  /// Partner STT / typed caption speech (controlled by `prefs.spokenOutputEnabled`).
   Future<void> _applyPartnerCaption(String label) async {
     if (!mounted || _closing) return;
     final now = DateTime.now();
@@ -530,9 +826,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     // Do not call tts.stop() before caption speech — breaks Android speechSynthesis.
 
     final outcome = await tts.speak(label, enabled: true);
-    if (outcome == SpeakOutcome.failed && kDebugMode) {
-      debugPrint(
-        '[SignTalk] Caption TTS failed for "$label" (caption still shown on screen).',
+    if (outcome == SpeakOutcome.failed) {
+      SignTalkLogger.error(
+        'TTS',
+        'Caption TTS failed for "$label" (caption still shown on screen)',
       );
     }
   }
@@ -540,6 +837,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   @override
   void dispose() {
     _stopGesturePipeline();
+    _signs.dispose();
     _callDurationTimer?.cancel();
     _callDurationTimer = null;
     _call.removeListener(_syncGesturePipelineWithCall);
@@ -909,16 +1207,24 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                   ),
                 if (seeingThem)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                    child: Text(
-                      statusLine,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: mediaFailed
-                            ? const Color(0xFFFCA5A5)
-                            : Colors.white70,
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                    child: _IslStatusToolbar(
+                      enabled: _islEnabled,
+                      stageLabel: mediaFailed ? 'Error' : _islStageLabel,
+                      statusText: statusLine,
+                      captionsVisible: captionsEnabled && _captionsVisible,
+                      showHistory: _showCaptionHistory,
+                      engine: _islEngine,
+                      remoteEnabled: _remoteIslEnabled,
+                      onToggleIsl: () => unawaited(_toggleIslEnabled()),
+                      onToggleCaptions: () =>
+                          setState(() => _captionsVisible = !_captionsVisible),
+                      onToggleHistory: () => setState(
+                        () => _showCaptionHistory = !_showCaptionHistory,
                       ),
+                      onClearCaptions: _clearAllCaptions,
+                      onSelectEngine: (e) => unawaited(_switchIslEngine(e)),
+                      onToggleRemote: _toggleRemoteIslEnabled,
                     ),
                   ),
                 if (!seeingThem)
@@ -949,15 +1255,29 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                           peerName: widget.contactName,
                           mediaConnected: mediaConnected,
                           showRemotePlaceholder: true,
-                          localCaption:
-                              captionsEnabled ? _localGestureCaption : null,
-                          remoteCaption:
-                              captionsEnabled ? _remoteGestureCaption : null,
+                          localCaption: (captionsEnabled && _captionsVisible)
+                              ? (_localPartialCaption ?? _localGestureCaption)
+                              : null,
+                          localConfidence: _localGestureConfidence,
+                          remoteCaption: (captionsEnabled && _captionsVisible)
+                              ? (_remotePartialCaption ?? _remoteGestureCaption)
+                              : null,
                         ),
                       ),
                     ),
                   ),
-                if (captionsEnabled && _call.canCaption)
+                if (captionsEnabled &&
+                    _captionsVisible &&
+                    _captionHistory.isNotEmpty)
+                  _UnifiedCaptionPanel(
+                    entries: _captionHistory,
+                    expanded: _showCaptionHistory,
+                    onToggleExpanded: () => setState(
+                      () => _showCaptionHistory = !_showCaptionHistory,
+                    ),
+                    onClear: _clearAllCaptions,
+                  ),
+                if (captionsEnabled && _captionsVisible && _call.canCaption)
                   _SpeechStrip(call: _call, peerName: widget.contactName),
                 if (_call.isActive)
                   Padding(
@@ -988,6 +1308,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                       ? () => unawaited(_toggleCaptions())
                       : null,
                   sharing: _call.sharing,
+                  islEnabled: _islEnabled,
+                  onToggleIsl: () => unawaited(_toggleIslEnabled()),
                   enabled: true,
                   micOn: _call.micEnabled,
                   cameraOn: _call.cameraEnabled,
@@ -1120,6 +1442,7 @@ class _CallVideoStack extends StatefulWidget {
     required this.mediaConnected,
     required this.showRemotePlaceholder,
     this.localCaption,
+    this.localConfidence,
     this.remoteCaption,
   });
 
@@ -1128,6 +1451,7 @@ class _CallVideoStack extends StatefulWidget {
   final bool mediaConnected;
   final bool showRemotePlaceholder;
   final String? localCaption;
+  final double? localConfidence;
   final String? remoteCaption;
 
   @override
@@ -1385,7 +1709,10 @@ class _CallVideoStackState extends State<_CallVideoStack> {
                                 right: 2,
                                 bottom: 2,
                                 child: _GestureCaptionChip(
-                                  text: localCaption,
+                                  text: widget.localConfidence != null &&
+                                          widget.localConfidence! > 0
+                                      ? '$localCaption · ${(widget.localConfidence! * 100).round()}%'
+                                      : localCaption,
                                   tone: _CaptionTone.local,
                                   compact: true,
                                 ),
@@ -1458,6 +1785,8 @@ class _CallControls extends StatelessWidget {
     required this.micOn,
     required this.captionAction,
     required this.sharing,
+    required this.islEnabled,
+    required this.onToggleIsl,
     required this.cameraOn,
     required this.onDark,
     required this.onToggleMic,
@@ -1470,6 +1799,8 @@ class _CallControls extends StatelessWidget {
   final bool micOn;
   final VoidCallback? captionAction;
   final bool sharing;
+  final bool islEnabled;
+  final VoidCallback onToggleIsl;
   final bool cameraOn;
   final bool onDark;
   final VoidCallback onToggleMic;
@@ -1498,6 +1829,13 @@ class _CallControls extends StatelessWidget {
             onDark: onDark,
             onTap: enabled ? onToggleCamera : null,
           ),
+          _RoundBtn(
+            icon: islEnabled ? Icons.pan_tool : Icons.pan_tool_outlined,
+            label: islEnabled ? 'Stop ISL' : 'Enable ISL',
+            color: islEnabled ? const Color(0xFF1F9D73) : null,
+            onDark: onDark,
+            onTap: enabled ? onToggleIsl : null,
+          ),
           if (onFlipCamera != null)
             _RoundBtn(
               icon: Icons.cameraswitch_outlined,
@@ -1521,6 +1859,312 @@ class _CallControls extends StatelessWidget {
             color: SignTalkColors.callRed,
             onDark: onDark,
             onTap: onEnd,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IslStatusToolbar extends StatelessWidget {
+  const _IslStatusToolbar({
+    required this.enabled,
+    required this.stageLabel,
+    required this.statusText,
+    required this.captionsVisible,
+    required this.showHistory,
+    required this.engine,
+    required this.remoteEnabled,
+    required this.onToggleIsl,
+    required this.onToggleCaptions,
+    required this.onToggleHistory,
+    required this.onClearCaptions,
+    required this.onSelectEngine,
+    required this.onToggleRemote,
+  });
+
+  final bool enabled;
+  final String stageLabel;
+  final String statusText;
+  final bool captionsVisible;
+  final bool showHistory;
+  final String engine;
+  final bool remoteEnabled;
+  final VoidCallback onToggleIsl;
+  final VoidCallback onToggleCaptions;
+  final VoidCallback onToggleHistory;
+  final VoidCallback onClearCaptions;
+  final ValueChanged<String> onSelectEngine;
+  final VoidCallback onToggleRemote;
+
+  Color _dotColor() {
+    switch (stageLabel) {
+      case 'Recognizing signs':
+        return const Color(0xFF38D39F);
+      case 'Processing':
+      case 'Initializing model':
+      case 'Loading MediaPipe':
+        return const Color(0xFFF5B942);
+      case 'Error':
+        return const Color(0xFFF87171);
+      default:
+        return enabled ? const Color(0xFF38BDF8) : Colors.white38;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: _dotColor(),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  enabled ? '$stageLabel · $statusText' : statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                tooltip: captionsVisible ? 'Hide captions' : 'Show captions',
+                icon: Icon(
+                  captionsVisible ? Icons.subtitles : Icons.subtitles_off,
+                  color: Colors.white70,
+                  size: 16,
+                ),
+                onPressed: onToggleCaptions,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                tooltip: showHistory ? 'Hide history' : 'Caption history',
+                icon: Icon(
+                  showHistory ? Icons.expand_less : Icons.history,
+                  color: Colors.white70,
+                  size: 16,
+                ),
+                onPressed: onToggleHistory,
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                tooltip: 'Clear captions',
+                icon: const Icon(
+                  Icons.delete_outline,
+                  color: Colors.white70,
+                  size: 16,
+                ),
+                onPressed: onClearCaptions,
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'ISL options',
+                icon: const Icon(Icons.tune, color: Colors.white70, size: 16),
+                color: const Color(0xFF1C2430),
+                onSelected: (value) {
+                  if (value == 'toggle_remote') {
+                    onToggleRemote();
+                  } else if (value == 'toggle_isl') {
+                    onToggleIsl();
+                  } else {
+                    onSelectEngine(value);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'signsense',
+                    child: Text(
+                      '${engine == "signsense" ? "✓ " : ""}SignSence Hybrid (45)',
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'include_lstm',
+                    child: Text(
+                      '${engine == "include_lstm" ? "✓ " : ""}Legacy BiLSTM (262)',
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: 'toggle_remote',
+                    child: Text(
+                      '${remoteEnabled ? "✓ " : ""}Process remote video (optional)',
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UnifiedCaptionPanel extends StatelessWidget {
+  const _UnifiedCaptionPanel({
+    required this.entries,
+    required this.expanded,
+    required this.onToggleExpanded,
+    required this.onClear,
+  });
+
+  final List<UnifiedCaptionEntry> entries;
+  final bool expanded;
+  final VoidCallback onToggleExpanded;
+  final VoidCallback onClear;
+
+  String _formatTime(int ms) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = expanded ? entries.reversed.take(12).toList() : [entries.last];
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      constraints: BoxConstraints(maxHeight: expanded ? 156 : 54),
+      decoration: BoxDecoration(
+        color: const Color(0xE6141A22),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Live Captions',
+                style: TextStyle(
+                  color: Colors.white54,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              InkWell(
+                onTap: onToggleExpanded,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    expanded ? 'Compact' : 'History (${entries.length})',
+                    style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10),
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: onClear,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    'Clear',
+                    style: TextStyle(color: Colors.white54, fontSize: 10),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              reverse: expanded,
+              itemCount: visible.length,
+              itemBuilder: (_, idx) {
+                final item = visible[idx];
+                final isIsl = item.origin == CaptionOrigin.isl;
+                final badgeColor = isIsl
+                    ? const Color(0xFF38D39F)
+                    : const Color(0xFF38BDF8);
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: badgeColor.withValues(alpha: 0.5)),
+                        ),
+                        child: Text(
+                          isIsl ? 'ISL' : 'Speech-to-Text',
+                          style: TextStyle(
+                            color: badgeColor,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text.rich(
+                          TextSpan(
+                            children: [
+                              TextSpan(
+                                text: '${item.speakerLabel}: ',
+                                style: TextStyle(
+                                  color: item.isLocal
+                                      ? const Color(0xFF9DC9FF)
+                                      : const Color(0xFF8CE5C4),
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              TextSpan(text: item.text),
+                              if (item.confidence != null && item.confidence! > 0)
+                                TextSpan(
+                                  text: ' (${(item.confidence! * 100).round()}%)',
+                                  style: const TextStyle(color: Colors.white54, fontSize: 10),
+                                ),
+                            ],
+                          ),
+                          style: TextStyle(
+                            color: item.isFinal ? Colors.white : Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _formatTime(item.timestampMs),
+                        style: const TextStyle(color: Colors.white38, fontSize: 9),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ],
       ),
