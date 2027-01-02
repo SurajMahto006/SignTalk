@@ -468,17 +468,6 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  void _fillDemoUser() {
-    setState(() {
-      _view = _AuthView.signIn;
-      _loginEmailController.text = AuthService.demoUserId;
-      _loginPasswordController.text = AuthService.demoPassword;
-      _errorMessage = null;
-      _infoMessage =
-          'Demo credentials filled (@demo_user). Tap Sign In to preview offline mode.';
-    });
-  }
-
   InputDecoration _inputDecoration({
     required String hintText,
     IconData? prefixIcon,
@@ -1200,20 +1189,6 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 6),
-            Center(
-              child: TextButton(
-                onPressed: _isLoading ? null : _fillDemoUser,
-                style: TextButton.styleFrom(
-                  foregroundColor: _outlineInk,
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                child: const Text('Fill Demo Account (@demo_user)'),
-              ),
             ),
             const SizedBox(height: 6),
             Wrap(

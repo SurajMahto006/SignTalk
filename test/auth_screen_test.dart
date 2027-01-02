@@ -28,6 +28,7 @@ void main() {
     expect(find.text('Continue with Google'), findsOneWidget);
     expect(find.text('Continue with Phone'), findsOneWidget);
     expect(find.text('Create an account'), findsOneWidget);
+    expect(find.text('Fill Demo Account (@demo_user)'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

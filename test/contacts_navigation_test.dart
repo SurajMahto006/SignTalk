@@ -22,7 +22,14 @@ void main() {
       await tester.pumpWidget(const SignTalkApp());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Fill Demo Account (@demo_user)'));
+      await tester.enterText(
+        find.byType(TextFormField).at(0),
+        AuthService.demoUserId,
+      );
+      await tester.enterText(
+        find.byType(TextFormField).at(1),
+        AuthService.demoPassword,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();

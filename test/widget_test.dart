@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signtalk/app/sign_talk_app.dart';
@@ -20,10 +21,16 @@ void main() {
     expect(find.text('Sign In'), findsOneWidget);
     expect(find.text('Create an account'), findsOneWidget);
 
-    // 2. Auto-fill demo account and authenticate
-    final demoBtn = find.text('Fill Demo Account (@demo_user)');
-    await tester.ensureVisible(demoBtn);
-    await tester.tap(demoBtn);
+    // 2. Authenticate with demo account credentials
+    expect(find.text('Fill Demo Account (@demo_user)'), findsNothing);
+    await tester.enterText(
+      find.byType(TextFormField).at(0),
+      AuthService.demoUserId,
+    );
+    await tester.enterText(
+      find.byType(TextFormField).at(1),
+      AuthService.demoPassword,
+    );
     await tester.pumpAndSettle();
 
     final signInBtn = find.text('Sign In');

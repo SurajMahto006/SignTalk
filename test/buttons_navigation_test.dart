@@ -22,9 +22,16 @@ void main() {
       await tester.pumpWidget(const SignTalkApp());
       await tester.pumpAndSettle();
 
-      // Authenticate using demo account to enter the application
-      expect(find.text('Fill Demo Account (@demo_user)'), findsOneWidget);
-      await tester.tap(find.text('Fill Demo Account (@demo_user)'));
+      // Authenticate using demo account credentials to enter the application
+      expect(find.text('Fill Demo Account (@demo_user)'), findsNothing);
+      await tester.enterText(
+        find.byType(TextFormField).at(0),
+        AuthService.demoUserId,
+      );
+      await tester.enterText(
+        find.byType(TextFormField).at(1),
+        AuthService.demoPassword,
+      );
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Sign In'));
